@@ -1,5 +1,24 @@
 ---
-description:
+description: Development rules and architecture conventions for Room Organizer (מסדר החדר)
 globs:
-alwaysApply: false
+alwaysApply: true
 ---
+
+# Room Organizer — Development Guidelines
+
+## Architecture & File Structure
+- Keep the project **zero-build** using native browser ES modules (`index.html`, `css/`, `js/`).
+- Keep pure logic modules (`js/constants.js`, `js/geometry.js`, `js/state.js`, `js/bulk-import.js`) strictly **DOM-free** so they can be tested directly with `node --test`.
+- Store all room and furniture coordinates and dimensions in **centimeters (cm)** inside state and geometry calculations. Convert to CSS/device pixels only inside `js/renderer.js` and pointer handlers.
+- Never interpolate user-supplied strings into `innerHTML`; build dynamic DOM with `document.createElement` and `textContent`.
+
+## UX & Localization
+- Maintain full Hebrew UI with `lang="he" dir="rtl"`.
+- Render numeric coordinates/dimensions with `tabular-nums` and explicit `ctx.direction = 'ltr'` on canvas rulers so RTL never scrambles numbers.
+- Bind keyboard shortcuts via `e.code` (layout-independent) so shortcuts work identically in Hebrew and English keyboard layouts.
+- Replace blocking `alert()` / `confirm()` calls with non-blocking toasts and the custom `#confirmModal`.
+
+## Tooling & Workflow
+- Local development server: always use port `8000` (`npm run serve` or `python3 -m http.server 8000`).
+- Run unit tests with `npm test` (`node --test tests/*.test.js`) before committing.
+- Git commits: write commit messages in **English**; communicate with the user in **Hebrew**.
