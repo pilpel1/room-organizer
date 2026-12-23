@@ -9,9 +9,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./css/tokens.css?v=3.0">
-    <link rel="stylesheet" href="./css/layout.css?v=3.0">
-    <link rel="stylesheet" href="./css/components.css?v=3.0">
+    <link rel="stylesheet" href="./css/tokens.css?v=3.1">
+    <link rel="stylesheet" href="./css/layout.css?v=3.1">
+    <link rel="stylesheet" href="./css/components.css?v=3.1">
 </head>
 <body>
     <div class="app-shell">
@@ -93,6 +93,25 @@
                     <button type="button" id="modeMeasureBtn" class="tool-btn" aria-pressed="false" title="מצב מדידת מרחקים (M)">
                         <span data-icon="measure" data-icon-size="15" aria-hidden="true"></span>
                         <span class="desktop-only">מדידה</span>
+                    </button>
+                </div>
+
+                <div class="tool-group" id="houseToolGroup" role="group" aria-label="כלי בניית בית" hidden>
+                    <button type="button" id="houseToolSelectBtn" class="tool-btn active" aria-pressed="true" title="בחירה, הזזה ושינוי גודל">
+                        <span data-icon="select" data-icon-size="15" aria-hidden="true"></span>
+                        <span class="desktop-only">בחירה</span>
+                    </button>
+                    <button type="button" id="houseToolSpaceBtn" class="tool-btn" aria-pressed="false" title="גרור לציור חדר או מסדרון חדש">
+                        <span data-icon="drawSpace" data-icon-size="15" aria-hidden="true"></span>
+                        <span class="desktop-only">ציור חלל</span>
+                    </button>
+                    <button type="button" id="houseToolWallBtn" class="tool-btn" aria-pressed="false" title="גרור לציור קיר חופשי">
+                        <span data-icon="wall" data-icon-size="15" aria-hidden="true"></span>
+                        <span class="desktop-only">קיר חופשי</span>
+                    </button>
+                    <button type="button" id="houseToolOpeningBtn" class="tool-btn" aria-pressed="false" title="גרור לפתיחת מעבר בקיר משותף">
+                        <span data-icon="opening" data-icon-size="15" aria-hidden="true"></span>
+                        <span class="desktop-only">מעבר פתוח</span>
                     </button>
                 </div>
 
@@ -218,24 +237,50 @@
                 <div id="houseSidebarPanel" class="house-sidebar-panel" aria-label="ניהול חדרי הבית">
                     <div class="house-sidebar-top">
                         <div class="section-header">
-                            <h2>הוספת חדר לבית</h2>
+                            <h2>בנייה חופשית</h2>
                             <span id="houseTotalAreaMeta" class="section-meta">12.00 מ"ר</span>
+                        </div>
+                        <div class="house-draw-actions" role="group" aria-label="כלי ציור לבית">
+                            <button type="button" id="houseQuickDrawSpaceBtn" class="house-draw-btn" aria-pressed="false" title="גרור לציור חדר או מסדרון חדש">
+                                <span data-icon="drawSpace" data-icon-size="16" aria-hidden="true"></span>
+                                <span>ציור חלל</span>
+                            </button>
+                            <button type="button" id="houseQuickDrawWallBtn" class="house-draw-btn" aria-pressed="false" title="גרור לציור קיר חופשי">
+                                <span data-icon="wall" data-icon-size="16" aria-hidden="true"></span>
+                                <span>קיר חופשי</span>
+                            </button>
+                            <button type="button" id="houseQuickDrawOpeningBtn" class="house-draw-btn" aria-pressed="false" title="גרור לפתיחת מעבר בין חללים">
+                                <span data-icon="opening" data-icon-size="16" aria-hidden="true"></span>
+                                <span>מעבר פתוח</span>
+                            </button>
+                        </div>
+                        <div class="section-header">
+                            <h2>תבניות חללים ומסדרונות</h2>
                         </div>
                         <div id="roomPresetsGrid" class="room-preset-grid"></div>
                         <button type="button" id="houseAddCustomRoomBtn" class="btn btn-primary btn-sm full-width">
                             <span data-icon="plus" data-icon-size="14" aria-hidden="true"></span>
-                            <span>חדר מותאם אישית</span>
+                            <span>חלל מותאם אישית</span>
                         </button>
                     </div>
                     <div class="house-rooms-section">
                         <div class="section-header">
                             <div class="section-title-group">
-                                <h2>חדרים בבית</h2>
+                                <h2>חדרים ומסדרונות</h2>
                                 <span id="houseRoomsCount" class="section-meta">חדר אחד</span>
                             </div>
                         </div>
                         <div id="houseRoomsList" class="house-rooms-list" role="list"></div>
-                        <p class="layers-hint desktop-hint">גרור חדר לסידור התוכנית · לחיצה כפולה לפתיחת החדר</p>
+                        <div id="houseElementsSection" class="house-elements-section" hidden>
+                            <div class="section-header">
+                                <div class="section-title-group">
+                                    <h2>קירות ומעברים</h2>
+                                    <span id="houseElementsCount" class="section-meta">0</span>
+                                </div>
+                            </div>
+                            <div id="houseElementsList" class="house-elements-list" role="list"></div>
+                        </div>
+                        <p class="layers-hint desktop-hint">גרור חלל להזזה · משוך ידיות לשינוי גודל · R לסיבוב · לחיצה כפולה לפתיחה</p>
                     </div>
                 </div>
 
@@ -748,8 +793,15 @@
                         <div id="roomModalPresets" class="room-modal-presets"></div>
                     </div>
                     <div class="field">
-                        <label for="roomModalName">שם החדר</label>
-                        <input type="text" id="roomModalName" placeholder="לדוגמה: סלון" autocomplete="off">
+                        <label for="roomModalName">שם החלל</label>
+                        <input type="text" id="roomModalName" placeholder="לדוגמה: סלון או מסדרון" autocomplete="off">
+                    </div>
+                    <div id="roomModalKindRow" class="field">
+                        <span class="field-label">סוג החלל</span>
+                        <div class="shape-toggle" role="group" aria-label="סוג החלל">
+                            <button type="button" id="roomKindRoomBtn" class="shape-toggle-btn active" aria-pressed="true">חדר</button>
+                            <button type="button" id="roomKindHallwayBtn" class="shape-toggle-btn" aria-pressed="false">מסדרון / מבואה</button>
+                        </div>
                     </div>
                     <div id="roomModalDimsRow" class="form-row-2">
                         <div class="field">

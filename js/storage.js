@@ -3,13 +3,14 @@ import {
     DEFAULT_ROOM_NAME,
     DEFAULT_SETTINGS,
     FURNITURE_LIMITS,
+    HOUSE_ELEMENT_LIMITS,
     LEGACY_STORAGE_KEY,
     ROOM_LIMITS,
     SCHEMA_VERSION,
     STORAGE_KEY
 } from './constants.js';
 import { clamp, normalizeCutout, normalizeRotation, round1 } from './geometry.js';
-import { createFurnitureItem, createGroupItem, createRoomEntry } from './state.js';
+import { createFurnitureItem, createGroupItem, createHouseElement, createRoomEntry } from './state.js';
 
 function normalizeStoredFurnitureList(list, validGroupIds = null) {
     if (!Array.isArray(list)) return [];
@@ -38,6 +39,34 @@ function normalizeStoredFurnitureList(list, validGroupIds = null) {
             cutout: normalizeCutout(raw.cutout, cleanW, cleanH),
             groupId
         }, i));
+    }
+    return result;
+}
+
+function normalizeHouseElements(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const result = [];
+    for (const raw of rawList) {
+        if (!raw || typeof raw !== 'object') continue;
+        const x1 = Number(raw.x1);
+        const y1 = Number(raw.y1);
+        const x2 = Number(raw.x2);
+        const y2 = Number(raw.y2);
+        if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) continue;
+        if (Math.hypot(x2 - x1, y2 - y1) < 10) continue;
+        const kind = raw.kind === 'opening' ? 'opening' : 'wall';
+        const fallbackThickness = kind === 'opening'
+            ? HOUSE_ELEMENT_LIMITS.defaultOpeningThickness
+            : HOUSE_ELEMENT_LIMITS.defaultWallThickness;
+        result.push(createHouseElement({
+            id: raw.id,
+            kind,
+            x1,
+            y1,
+            x2,
+            y2,
+            thickness: Number.isFinite(Number(raw.thickness)) ? Number(raw.thickness) : fallbackThickness
+        }));
     }
     return result;
 }
@@ -89,6 +118,7 @@ function validateRoomEntry(raw, index) {
     return createRoomEntry({
         id: raw.id,
         name: raw.name || (index === 0 ? DEFAULT_ROOM_NAME : `חדר ${index + 1}`),
+        kind: raw.kind === 'hallway' ? 'hallway' : 'room',
         room: { width: round1(roomW), height: round1(roomH) },
         houseX: Number.isFinite(Number(raw.houseX)) ? round1(Number(raw.houseX)) : 0,
         houseY: Number.isFinite(Number(raw.houseY)) ? round1(Number(raw.houseY)) : 0,
@@ -124,6 +154,7 @@ export function validateProjectPayload(data) {
                 version: SCHEMA_VERSION,
                 activeRoomId: entry.id,
                 rooms: [entry],
+                houseElements: [],
                 room: entry.room,
                 furniture: entry.furniture,
                 groups: entry.groups,
@@ -149,6 +180,7 @@ export function validateProjectPayload(data) {
                 version: SCHEMA_VERSION,
                 activeRoomId: active.id,
                 rooms,
+                houseElements: normalizeHouseElements(data.houseElements),
                 room: active.room,
                 furniture: active.furniture,
                 groups: active.groups,
@@ -171,6 +203,7 @@ export function validateProjectPayload(data) {
             version: SCHEMA_VERSION,
             activeRoomId: entry.id,
             rooms: [entry],
+            houseElements: [],
             room: entry.room,
             furniture: entry.furniture,
             groups: entry.groups,

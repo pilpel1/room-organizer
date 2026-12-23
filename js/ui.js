@@ -355,7 +355,7 @@ export function buildRoomPresetsGrid(container, onSelectPreset) {
     for (const preset of ROOM_PRESETS) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'room-preset-tile';
+        btn.className = 'room-preset-tile' + (preset.kind === 'hallway' ? ' hallway-preset' : '');
 
         const nameEl = document.createElement('strong');
         nameEl.textContent = preset.name;
@@ -397,7 +397,7 @@ export function renderRoomSwitcherList(container, state, handlers) {
 }
 
 /**
- * Renders the House Overview sidebar rooms list with rename/duplicate/delete actions.
+ * Renders the House Overview sidebar rooms list with rotate/rename/duplicate/delete actions.
  */
 export function renderHouseRoomsList(container, state, handlers) {
     if (!container) return;
@@ -406,17 +406,27 @@ export function renderHouseRoomsList(container, state, handlers) {
 
     for (const entry of rooms) {
         const isActive = entry.id === state.activeRoomId;
+        const isHallway = entry.kind === 'hallway';
         const card = document.createElement('div');
-        card.className = 'room-card' + (isActive ? ' active' : '');
+        card.className = 'room-card' + (isHallway ? ' hallway-card' : '') + (isActive ? ' active' : '');
         card.setAttribute('role', 'listitem');
         card.tabIndex = 0;
 
         const meta = document.createElement('div');
         meta.className = 'room-card-meta';
 
+        const nameRow = document.createElement('div');
+        nameRow.className = 'room-card-name-row';
         const nameEl = document.createElement('div');
         nameEl.className = 'room-card-name';
         nameEl.textContent = entry.name;
+        nameRow.appendChild(nameEl);
+        if (isHallway) {
+            const badge = document.createElement('span');
+            badge.className = 'room-kind-badge';
+            badge.textContent = 'מסדרון';
+            nameRow.appendChild(badge);
+        }
 
         const areaSqm = ((entry.room.width * entry.room.height) / 10000).toFixed(1);
         const infoEl = document.createElement('div');
@@ -428,16 +438,27 @@ export function renderHouseRoomsList(container, state, handlers) {
             dimsBdi,
             document.createTextNode(` ס"מ · ${areaSqm} מ"ר · ${formatCount((entry.furniture || []).length, 'רהיט', 'רהיטים')}`)
         );
-        meta.append(nameEl, infoEl);
+        meta.append(nameRow, infoEl);
 
         const actions = document.createElement('div');
         actions.className = 'room-card-actions';
 
+        const rotBtn = document.createElement('button');
+        rotBtn.type = 'button';
+        rotBtn.className = 'item-icon-btn';
+        rotBtn.title = 'סובב חלל ב-90°';
+        rotBtn.setAttribute('aria-label', `סובב את ${entry.name} ב-90 מעלות`);
+        rotBtn.appendChild(createIcon('rotateCw', 13));
+        rotBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onRotateRoom?.(entry.id);
+        });
+
         const renameBtn = document.createElement('button');
         renameBtn.type = 'button';
         renameBtn.className = 'item-icon-btn';
-        renameBtn.title = 'שנה שם חדר';
-        renameBtn.setAttribute('aria-label', `שנה שם לחדר ${entry.name}`);
+        renameBtn.title = 'ערוך שם / סוג';
+        renameBtn.setAttribute('aria-label', `ערוך את ${entry.name}`);
         renameBtn.appendChild(createIcon('edit', 13));
         renameBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -447,8 +468,8 @@ export function renderHouseRoomsList(container, state, handlers) {
         const dupBtn = document.createElement('button');
         dupBtn.type = 'button';
         dupBtn.className = 'item-icon-btn';
-        dupBtn.title = 'שכפל חדר';
-        dupBtn.setAttribute('aria-label', `שכפל חדר ${entry.name}`);
+        dupBtn.title = 'שכפל חלל';
+        dupBtn.setAttribute('aria-label', `שכפל את ${entry.name}`);
         dupBtn.appendChild(createIcon('copy', 13));
         dupBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -458,8 +479,8 @@ export function renderHouseRoomsList(container, state, handlers) {
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'item-icon-btn danger';
-        delBtn.title = rooms.length <= 1 ? 'לא ניתן למחוק חדר יחיד' : 'מחק חדר';
-        delBtn.setAttribute('aria-label', `מחק חדר ${entry.name}`);
+        delBtn.title = rooms.length <= 1 ? 'לא ניתן למחוק חדר יחיד' : 'מחק חלל';
+        delBtn.setAttribute('aria-label', `מחק את ${entry.name}`);
         delBtn.disabled = rooms.length <= 1;
         delBtn.appendChild(createIcon('trash', 13));
         delBtn.addEventListener('click', (e) => {
@@ -467,7 +488,7 @@ export function renderHouseRoomsList(container, state, handlers) {
             handlers.onDeleteRoom?.(entry.id);
         });
 
-        actions.append(renameBtn, dupBtn, delBtn);
+        actions.append(rotBtn, renameBtn, dupBtn, delBtn);
         card.append(meta, actions);
 
         card.addEventListener('click', () => handlers.onSelectRoom?.(entry.id));
@@ -480,6 +501,67 @@ export function renderHouseRoomsList(container, state, handlers) {
             }
         });
         container.appendChild(card);
+    }
+}
+
+/**
+ * Renders the freeform walls and open passages list inside the House View sidebar.
+ */
+export function renderHouseElementsList(container, elements, selectedId, handlers) {
+    if (!container) return;
+    container.textContent = '';
+    const list = Array.isArray(elements) ? elements : [];
+
+    for (const el of list) {
+        const isOpening = el.kind === 'opening';
+        const len = Math.round(Math.hypot(el.x2 - el.x1, el.y2 - el.y1));
+        const row = document.createElement('div');
+        row.className = 'house-element-row' + (el.id === selectedId ? ' selected' : '');
+        row.setAttribute('role', 'listitem');
+        row.tabIndex = 0;
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'house-element-icon';
+        iconWrap.setAttribute('aria-hidden', 'true');
+        iconWrap.appendChild(createIcon(isOpening ? 'opening' : 'wall', 14));
+
+        const meta = document.createElement('div');
+        meta.className = 'house-element-meta';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'house-element-name';
+        nameEl.textContent = isOpening ? 'מעבר פתוח' : 'קיר חופשי';
+        const dimsEl = document.createElement('span');
+        dimsEl.className = 'house-element-dims';
+        const lenBdi = document.createElement('bdi');
+        lenBdi.className = 'ltr-num';
+        lenBdi.textContent = String(len);
+        dimsEl.append(lenBdi, document.createTextNode(' ס"מ'));
+        meta.append(nameEl, dimsEl);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'item-icon-btn danger';
+        delBtn.title = isOpening ? 'מחק מעבר פתוח' : 'מחק קיר חופשי';
+        delBtn.setAttribute('aria-label', isOpening ? 'מחק מעבר פתוח' : 'מחק קיר חופשי');
+        delBtn.appendChild(createIcon('trash', 13));
+        delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onDeleteElement?.(el.id);
+        });
+
+        row.append(iconWrap, meta, delBtn);
+        row.addEventListener('click', () => handlers.onSelectElement?.(el.id));
+        row.addEventListener('keydown', (e) => {
+            if (e.target !== row) return;
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                e.preventDefault();
+                handlers.onDeleteElement?.(el.id);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handlers.onSelectElement?.(el.id);
+            }
+        });
+        container.appendChild(row);
     }
 }
 

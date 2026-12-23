@@ -8,6 +8,7 @@ import {
     computePlacementPositions,
     computePointDistance,
     computeResizedCutout,
+    computeResizedHouseRoom,
     computeResizedItem,
     computeSnappedPosition,
     computeSnappedRoomPosition,
@@ -19,11 +20,13 @@ import {
     getEffectiveCutout,
     getEffectiveSize,
     getMultiBounds,
+    inferSpaceKindAndName,
     itemIntersectsRect,
     ltrIsolate,
     normalizeCutout,
     normalizeRotation,
     round1,
+    snapHousePoint,
     snapRulerPoint
 } from './geometry.js';
 import { createIcon } from './icons.js';
@@ -48,6 +51,7 @@ import {
     positionPopover,
     renderBulkPreview,
     renderFurnitureList,
+    renderHouseElementsList,
     renderHouseRoomsList,
     renderRoomSwitcherList,
     resolvePendingConfirm,
@@ -90,6 +94,11 @@ const updateRoomBtn = document.getElementById('updateRoomBtn');
 
 const backToRoomBtn = document.getElementById('backToRoomBtn');
 const modeToolGroup = document.getElementById('modeToolGroup');
+const houseToolGroup = document.getElementById('houseToolGroup');
+const houseToolSelectBtn = document.getElementById('houseToolSelectBtn');
+const houseToolSpaceBtn = document.getElementById('houseToolSpaceBtn');
+const houseToolWallBtn = document.getElementById('houseToolWallBtn');
+const houseToolOpeningBtn = document.getElementById('houseToolOpeningBtn');
 const snapToolGroup = document.getElementById('snapToolGroup');
 const modeSelectBtn = document.getElementById('modeSelectBtn');
 const modeMeasureBtn = document.getElementById('modeMeasureBtn');
@@ -128,10 +137,16 @@ const jsonImportInput = document.getElementById('jsonImportInput');
 
 // House Sidebar
 const houseTotalAreaMeta = document.getElementById('houseTotalAreaMeta');
+const houseQuickDrawSpaceBtn = document.getElementById('houseQuickDrawSpaceBtn');
+const houseQuickDrawWallBtn = document.getElementById('houseQuickDrawWallBtn');
+const houseQuickDrawOpeningBtn = document.getElementById('houseQuickDrawOpeningBtn');
 const roomPresetsGrid = document.getElementById('roomPresetsGrid');
 const houseAddCustomRoomBtn = document.getElementById('houseAddCustomRoomBtn');
 const houseRoomsCount = document.getElementById('houseRoomsCount');
 const houseRoomsList = document.getElementById('houseRoomsList');
+const houseElementsSection = document.getElementById('houseElementsSection');
+const houseElementsCount = document.getElementById('houseElementsCount');
+const houseElementsList = document.getElementById('houseElementsList');
 
 // Sidebar Add / Presets / Inspectors
 const addPanel = document.getElementById('addPanel');
@@ -269,6 +284,8 @@ const roomModalForm = document.getElementById('roomModalForm');
 const roomModalPresetsWrap = document.getElementById('roomModalPresetsWrap');
 const roomModalPresets = document.getElementById('roomModalPresets');
 const roomModalNameInput = document.getElementById('roomModalName');
+const roomKindRoomBtn = document.getElementById('roomKindRoomBtn');
+const roomKindHallwayBtn = document.getElementById('roomKindHallwayBtn');
 const roomModalDimsRow = document.getElementById('roomModalDimsRow');
 const roomModalWidthInput = document.getElementById('roomModalWidth');
 const roomModalHeightInput = document.getElementById('roomModalHeight');
@@ -296,10 +313,13 @@ const ctxCutoutLabel = document.getElementById('ctxCutoutLabel');
 // Interactive state
 let viewMode = 'room'; // 'room' | 'house'
 let mode = 'select'; // 'select' | 'measure'
+let houseTool = 'select'; // 'select' | 'draw-space' | 'draw-wall' | 'draw-opening'
 let zoom = 1;
 let houseZoom = 1;
 let houseSelectedRoomId = null;
 let houseHoveredRoomId = null;
+let houseSelectedElementId = null;
+let houseHoveredElementId = null;
 
 let selectedAddColor = COLOR_PALETTE[0];
 let addCutoutEnabled = false;
@@ -311,6 +331,7 @@ let editCutoutCorner = 'bottom-right';
 let editingFurnitureId = null;
 let roomModalMode = 'create'; // 'create' | 'rename'
 let roomModalTargetId = null;
+let roomModalKind = 'room'; // 'room' | 'hallway'
 let contextTargetId = null;
 let lastCanvasContextRoomPt = null;
 let hoveredId = null;
@@ -336,6 +357,7 @@ let dragOffsetCm = { x: 0, y: 0 };
 let isResizing = false;
 let resizingMode = null; // 'resize' | 'cutout'
 let activeResizeHandle = null;
+let activeCutoutAxis = 'both'; // 'both' | 'x' | 'y'
 let dragStartSnapshot = null;
 
 let lockedDragNotified = false;
@@ -347,11 +369,15 @@ let marqueeActive = false;
 let marqueeStartPx = null;
 let marqueeRectPx = null;
 
-// House drag state
+// House drag / resize / freeform draw state
 let isDraggingHouseRoom = false;
 let houseDragRoomId = null;
 let houseDragOffsetCm = { x: 0, y: 0 };
 let houseDragStartSnapshot = null;
+let houseResizingRoom = null; // { roomId, handle, startRoom, startFurniture, startRefFurniture, snapshot }
+let houseDraggingElement = null; // { elementId, mode: 'body'|'p1'|'p2', startEl, startPtCm, snapshot }
+let houseDrawState = null; // { kind: 'space'|'wall'|'opening', p1, p2 }
+let houseSnapIndicatorCm = null;
 
 // Pan / Spacebar / Multi-touch state
 let isSpaceDown = false;
@@ -512,7 +538,7 @@ function resizeAndRender() {
     const innerW = canvasStage.clientWidth || 640;
     const innerH = canvasStage.clientHeight || 480;
     if (viewMode === 'house') {
-        renderer.computeHouseMetrics(store.state.rooms, innerW, innerH, houseZoom);
+        renderer.computeHouseMetrics(store.state.rooms, innerW, innerH, houseZoom, store.state.houseElements);
         zoomFitValueEl.textContent = `${Math.round(houseZoom * 100)}%`;
     } else {
         renderer.computeMetrics(store.state.room, innerW, innerH, zoom);
@@ -523,9 +549,19 @@ function resizeAndRender() {
 
 function drawCanvasOnly() {
     if (viewMode === 'house') {
+        const drawPreview = houseDrawState ? {
+            type: houseDrawState.kind,
+            p1: houseDrawState.p1,
+            p2: houseDrawState.p2
+        } : null;
         renderer.renderHouse(store.state, {
             hoveredRoomId: houseHoveredRoomId,
-            selectedRoomId: houseSelectedRoomId || store.state.activeRoomId,
+            selectedRoomId: houseTool === 'select' ? (houseSelectedRoomId || store.state.activeRoomId) : null,
+            selectedElementId: houseSelectedElementId,
+            hoveredElementId: houseHoveredElementId,
+            resizingRoomId: houseResizingRoom ? houseResizingRoom.roomId : null,
+            drawPreview,
+            snapIndicatorCm: houseTool !== 'select' ? houseSnapIndicatorCm : null,
             guides: activeGuides
         });
         return;
@@ -546,12 +582,81 @@ function drawCanvasOnly() {
     });
 }
 
+function syncHouseToolButtons() {
+    const map = [
+        [houseToolSelectBtn, 'select'],
+        [houseToolSpaceBtn, 'draw-space'],
+        [houseToolWallBtn, 'draw-wall'],
+        [houseToolOpeningBtn, 'draw-opening']
+    ];
+    for (const [btn, tool] of map) {
+        if (!btn) continue;
+        const active = houseTool === tool;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    const quickMap = [
+        [houseQuickDrawSpaceBtn, 'draw-space'],
+        [houseQuickDrawWallBtn, 'draw-wall'],
+        [houseQuickDrawOpeningBtn, 'draw-opening']
+    ];
+    for (const [btn, tool] of quickMap) {
+        if (!btn) continue;
+        const active = houseTool === tool;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+}
+
+function setHouseTool(nextTool) {
+    houseTool = nextTool;
+    houseDrawState = null;
+    houseResizingRoom = null;
+    houseDraggingElement = null;
+    houseSnapIndicatorCm = null;
+    isDraggingHouseRoom = false;
+    activeGuides = [];
+
+    if (nextTool !== 'select') {
+        houseSelectedElementId = null;
+    }
+
+    syncHouseToolButtons();
+
+    if (viewMode === 'house') {
+        if (nextTool === 'draw-space') {
+            placementBannerText.textContent = 'ציור חלל: גרור על הרשת ליצירת חדר או מסדרון · Shift לביטול הצמדה';
+            placementBanner.hidden = false;
+        } else if (nextTool === 'draw-wall') {
+            placementBannerText.textContent = 'קיר חופשי: גרור לשרטוט קיר · Shift לנעילת זווית 45°/90°';
+            placementBanner.hidden = false;
+        } else if (nextTool === 'draw-opening') {
+            placementBannerText.textContent = 'מעבר פתוח: גרור לאורך קיר משותף לפתיחת מעבר';
+            placementBanner.hidden = false;
+        } else if (!pendingPlacePreset) {
+            placementBanner.hidden = true;
+        }
+    }
+
+    updateCanvasCursor();
+    updateStatusBar();
+    drawCanvasOnly();
+}
+
 function setViewMode(nextMode) {
     if (viewMode === nextMode) return;
     hideAllMenus();
     isDragging = false;
     isResizing = false;
+    activeCutoutAxis = 'both';
     isDraggingHouseRoom = false;
+    houseResizingRoom = null;
+    houseDraggingElement = null;
+    houseDrawState = null;
+    houseSelectedElementId = null;
+    houseHoveredElementId = null;
+    houseSnapIndicatorCm = null;
+    houseTool = 'select';
     marqueeActive = false;
     marqueeRectPx = null;
     activeGuides = [];
@@ -570,9 +675,13 @@ function setViewMode(nextMode) {
     backToRoomBtn.hidden = !isHouse;
     roomSizeAnchor.hidden = isHouse;
     modeToolGroup.hidden = isHouse;
+    houseToolGroup.hidden = !isHouse;
+    gridSnapSelect.hidden = isHouse;
+    wallDistToggleBtn.hidden = isHouse;
     refMenuAnchor.hidden = isHouse;
     houseViewToggleBtn.classList.toggle('active', isHouse);
     houseViewToggleBtn.setAttribute('aria-pressed', isHouse ? 'true' : 'false');
+    syncHouseToolButtons();
 
     updateToolbarControls();
     updateRoomInputsAndMeta();
@@ -705,38 +814,67 @@ function renderHouseUI() {
 
     renderHouseRoomsList(houseRoomsList, store.state, {
         onSelectRoom: (id) => {
+            houseSelectedElementId = null;
             houseSelectedRoomId = id;
             store.setActiveRoom(id);
             drawCanvasOnly();
+            renderHouseUI();
         },
         onOpenRoom: (id) => {
             store.setActiveRoom(id);
             setViewMode('room');
+        },
+        onRotateRoom: (id) => {
+            const res = store.rotateRoom(id, 90);
+            if (res.ok) showToast(`"${res.room.name}" סובב ב-${ltrIsolate('90°')}`, 'info', 1600);
         },
         onRenameRoom: (id) => openRoomModal('rename', id),
         onDuplicateRoom: (id) => {
             const res = store.duplicateRoom(id);
             if (res.ok) {
                 houseSelectedRoomId = res.room.id;
-                showToast(`שוכפל חדר "${res.room.name}"`, 'success', 1800);
+                showToast(`שוכפל "${res.room.name}"`, 'success', 1800);
             }
         },
         onDeleteRoom: async (id) => {
             const target = store.getRoomById(id);
             if (!target) return;
             const ok = await showConfirmDialog({
-                title: 'מחיקת חדר',
-                message: `למחוק את החדר "${target.name}" ואת כל הרהיטים שבו? ניתן לבטל עם Ctrl+Z.`,
-                okLabel: 'מחק חדר',
+                title: 'מחיקת חלל',
+                message: `למחוק את "${target.name}" ואת כל הרהיטים שבו? ניתן לבטל עם Ctrl+Z.`,
+                okLabel: 'מחק חלל',
                 danger: true
             });
             if (!ok) return;
             const res = store.deleteRoom(id);
             if (res.ok) {
                 houseSelectedRoomId = store.state.activeRoomId;
-                showToast(`נמחק חדר "${target.name}"`, 'info', 2000);
+                showToast(`נמחק "${target.name}"`, 'info', 2000);
             } else if (res.error) {
                 showToast(res.error, 'warning');
+            }
+        }
+    });
+
+    const elements = store.state.houseElements || [];
+    if (houseSelectedElementId && !elements.some(el => el.id === houseSelectedElementId)) {
+        houseSelectedElementId = null;
+    }
+    houseElementsSection.hidden = elements.length === 0;
+    houseElementsCount.textContent = String(elements.length);
+    renderHouseElementsList(houseElementsList, elements, houseSelectedElementId, {
+        onSelectElement: (id) => {
+            houseSelectedElementId = id;
+            if (houseTool !== 'select') setHouseTool('select');
+            renderHouseUI();
+            drawCanvasOnly();
+        },
+        onDeleteElement: (id) => {
+            const el = store.getHouseElementById(id);
+            const res = store.deleteHouseElement(id);
+            if (res.ok) {
+                if (houseSelectedElementId === id) houseSelectedElementId = null;
+                showToast(el?.kind === 'opening' ? 'המעבר נמחק' : 'הקיר נמחק', 'info', 1800);
             }
         }
     });
@@ -935,9 +1073,24 @@ function updateStatusBar() {
         const totalArea = rooms.reduce((sum, r) => sum + (r.room.width * r.room.height) / 10000, 0).toFixed(1);
         const chip = document.createElement('span');
         chip.className = 'status-chip';
-        chip.textContent = `תצוגת כל הבית: ${formatCount(rooms.length, 'חדר', 'חדרים')} (${ltrIsolate(totalArea)} מ"ר)`;
+        if (houseTool === 'draw-space') {
+            chip.textContent = 'ציור חלל (חדר / מסדרון)';
+            statusShortcutHintEl.textContent = 'גרור לציור · Shift לביטול הצמדה · Esc לחזרה לבחירה';
+        } else if (houseTool === 'draw-wall') {
+            chip.textContent = 'ציור קיר חופשי';
+            statusShortcutHintEl.textContent = 'גרור לשרטוט קיר · Shift לנעילת זווית · Esc לחזרה לבחירה';
+        } else if (houseTool === 'draw-opening') {
+            chip.textContent = 'פתיחת מעבר בקיר';
+            statusShortcutHintEl.textContent = 'גרור לאורך קיר משותף · Esc לחזרה לבחירה';
+        } else if (houseSelectedElementId) {
+            const el = store.getHouseElementById(houseSelectedElementId);
+            chip.textContent = el?.kind === 'opening' ? 'מעבר פתוח נבחר' : 'קיר חופשי נבחר';
+            statusShortcutHintEl.textContent = 'גרור קצוות לשינוי אורך · Delete למחיקה · Esc לביטול';
+        } else {
+            chip.textContent = `תצוגת כל הבית: ${formatCount(rooms.length, 'חלל', 'חללים')} (${ltrIsolate(totalArea)} מ"ר)`;
+            statusShortcutHintEl.textContent = 'גרור להזזה · ידיות לשינוי גודל · R לסיבוב · לחיצה כפולה לפתיחה';
+        }
         statusSummaryEl.appendChild(chip);
-        statusShortcutHintEl.textContent = 'גרור חדר לסידור · לחיצה כפולה לפתיחת חדר · H חזרה';
         return;
     }
 
@@ -1127,7 +1280,9 @@ store.subscribe((_state, { reason }) => {
     }
 
     if (reason === 'room' || reason === 'room-switch' || reason === 'room-add' ||
-        reason === 'room-delete' || reason === 'load' || reason === 'undo' || reason === 'redo') {
+        reason === 'room-delete' || reason === 'room-meta' || reason === 'house-element' ||
+        (viewMode === 'house' && reason === 'commit') ||
+        reason === 'load' || reason === 'undo' || reason === 'redo') {
         updateRoomInputsAndMeta();
         resizeAndRender();
     } else {
@@ -1150,6 +1305,7 @@ function setMode(nextMode) {
     mode = nextMode;
     isDragging = false;
     isResizing = false;
+    activeCutoutAxis = 'both';
     activeResizeHandle = null;
     activeGuides = [];
     measurePreview = null;
@@ -1207,7 +1363,16 @@ function openCanvasContextMenu(clientX, clientY, roomPt = null) {
     positionContextMenu(canvasContextMenu, clientX, clientY);
 }
 
-// Room Modal (Add / Rename)
+// Room Modal (Add / Edit name & kind)
+function setRoomModalKind(kind) {
+    roomModalKind = kind === 'hallway' ? 'hallway' : 'room';
+    const isHall = roomModalKind === 'hallway';
+    roomKindRoomBtn.classList.toggle('active', !isHall);
+    roomKindRoomBtn.setAttribute('aria-pressed', !isHall ? 'true' : 'false');
+    roomKindHallwayBtn.classList.toggle('active', isHall);
+    roomKindHallwayBtn.setAttribute('aria-pressed', isHall ? 'true' : 'false');
+}
+
 function openRoomModal(modalMode = 'create', targetRoomId = null) {
     hideAllMenus();
     roomModalMode = modalMode;
@@ -1217,19 +1382,21 @@ function openRoomModal(modalMode = 'create', targetRoomId = null) {
     if (modalMode === 'rename') {
         const entry = store.getRoomById(targetRoomId);
         if (!entry) return;
-        roomModalTitle.textContent = 'שינוי שם החדר';
+        roomModalTitle.textContent = 'עריכת שם וסוג חלל';
         roomModalPresetsWrap.hidden = true;
         roomModalDimsRow.hidden = true;
-        roomModalSubmitBtn.textContent = 'שמור שם';
+        roomModalSubmitBtn.textContent = 'שמור שינויים';
         roomModalNameInput.value = entry.name;
+        setRoomModalKind(entry.kind || 'room');
     } else {
-        roomModalTitle.textContent = 'הוספת חדר חדש';
+        roomModalTitle.textContent = 'הוספת חלל חדש לבית';
         roomModalPresetsWrap.hidden = false;
         roomModalDimsRow.hidden = false;
-        roomModalSubmitBtn.textContent = 'צור חדר';
+        roomModalSubmitBtn.textContent = 'צור חלל';
         roomModalNameInput.value = '';
         roomModalWidthInput.value = '400';
         roomModalHeightInput.value = '300';
+        setRoomModalKind('room');
     }
     openModal(roomModal, roomModalNameInput);
     if (modalMode === 'rename') roomModalNameInput.select();
@@ -1238,29 +1405,37 @@ function openRoomModal(modalMode = 'create', targetRoomId = null) {
 function handleRoomModalSubmit(e) {
     e.preventDefault();
     if (roomModalMode === 'rename') {
-        const res = store.renameRoom(roomModalTargetId, roomModalNameInput.value);
+        const res = store.updateRoomMeta(roomModalTargetId, {
+            name: roomModalNameInput.value,
+            kind: roomModalKind
+        });
         if (!res.ok) {
             setInlineError(roomModalError, res.error || 'שם לא תקין');
             return;
         }
         closeModal(roomModal);
-        showToast(`שם החדר עודכן ל-"${res.room.name}"`, 'success', 1800);
+        showToast(`"${res.room.name}" עודכן`, 'success', 1800);
         return;
     }
 
+    const fallbackName = roomModalKind === 'hallway'
+        ? inferSpaceKindAndName(Number(roomModalWidthInput.value) || 120, Number(roomModalHeightInput.value) || 380, store.state.rooms).name
+        : `חדר ${store.state.rooms.length + 1}`;
+
     const res = store.addRoom({
-        name: roomModalNameInput.value || `חדר ${store.state.rooms.length + 1}`,
+        name: roomModalNameInput.value || fallbackName,
         width: Number(roomModalWidthInput.value),
         height: Number(roomModalHeightInput.value),
+        kind: roomModalKind,
         switchTo: viewMode === 'room'
     });
     if (!res.ok) {
-        setInlineError(roomModalError, res.error || 'לא ניתן להוסיף חדר');
+        setInlineError(roomModalError, res.error || 'לא ניתן להוסיף חלל');
         return;
     }
     houseSelectedRoomId = res.room.id;
     closeModal(roomModal);
-    showToast(`נוסף חדר "${res.room.name}"`, 'success', 2000);
+    showToast(`נוסף "${res.room.name}"`, 'success', 2000);
 }
 
 // Edit modal
@@ -1736,8 +1911,19 @@ function updateCanvasCursor(handleHit = null, itemHit = null) {
         return;
     }
     if (viewMode === 'house') {
-        if (isDraggingHouseRoom) canvas.style.cursor = 'grabbing';
-        else canvas.style.cursor = houseHoveredRoomId ? 'grab' : 'default';
+        if (houseTool !== 'select') {
+            canvas.style.cursor = 'crosshair';
+            return;
+        }
+        if (handleHit) {
+            canvas.style.cursor = handleHit.cursor;
+            return;
+        }
+        if (houseResizingRoom || houseDraggingElement || isDraggingHouseRoom) {
+            canvas.style.cursor = 'grabbing';
+            return;
+        }
+        canvas.style.cursor = (houseHoveredElementId || houseHoveredRoomId) ? 'grab' : 'default';
         return;
     }
     if (pendingPlacePreset) {
@@ -1947,7 +2133,11 @@ canvas.addEventListener('pointerdown', (e) => {
     if (activePointers.size === 2) {
         isDragging = false;
         isResizing = false;
+        activeCutoutAxis = 'both';
         isDraggingHouseRoom = false;
+        houseResizingRoom = null;
+        houseDraggingElement = null;
+        houseDrawState = null;
         marqueeActive = false;
         marqueeRectPx = null;
         measureDownInfo = null;
@@ -1964,17 +2154,127 @@ canvas.addEventListener('pointerdown', (e) => {
 
     // Whole-House View pointerdown
     if (viewMode === 'house') {
+        const ptCm = renderer.housePxToCm(px, py);
+        const snapThresh = Math.max(15, computePixelSnapThreshold(renderer.houseMetrics.scale) * 2.2);
+
+        // Draw tools (space / freeform wall / open passage)
+        if (houseTool !== 'select') {
+            const snap = snapHousePoint(ptCm, store.state.rooms, store.state.houseElements, {
+                snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
+                gridSnapCm: 10,
+                snapThresholdCm: snapThresh
+            });
+            const drawKind = houseTool === 'draw-space'
+                ? 'space'
+                : (houseTool === 'draw-opening' ? 'opening' : 'wall');
+            houseDrawState = {
+                kind: drawKind,
+                p1: { x: snap.x, y: snap.y },
+                p2: { x: snap.x, y: snap.y }
+            };
+            houseSnapIndicatorCm = snap.snapped ? { x: snap.x, y: snap.y } : null;
+            activeGuides = snap.guides;
+            canvas.setPointerCapture(e.pointerId);
+            drawCanvasOnly();
+            return;
+        }
+
+        // Priority 1: selected room resize / rotate handles
+        if (!houseSelectedElementId) {
+            const rHandle = renderer.hitTestHouseRoomHandle(store.state, houseSelectedRoomId || store.state.activeRoomId, px, py);
+            if (rHandle) {
+                if (rHandle.type === 'house-room-rotate') {
+                    const res = store.rotateRoom(rHandle.roomId, e.shiftKey ? -90 : 90);
+                    if (res.ok) showToast(`"${res.room.name}" סובב ב-${ltrIsolate(e.shiftKey ? '-90°' : '90°')}`, 'info', 1600);
+                    return;
+                }
+                if (rHandle.type === 'house-room-resize') {
+                    const entry = store.getRoomById(rHandle.roomId);
+                    if (entry) {
+                        houseResizingRoom = {
+                            roomId: entry.id,
+                            handle: rHandle.handle,
+                            startRoom: {
+                                id: entry.id,
+                                houseX: entry.houseX,
+                                houseY: entry.houseY,
+                                room: { ...entry.room },
+                                furniture: entry.furniture.map(f => ({ ...f }))
+                            },
+                            startFurniture: entry.furniture.map(f => ({ ...f, cutout: f.cutout ? { ...f.cutout } : null })),
+                            startRefFurniture: entry.referenceFurniture.map(f => ({ ...f, cutout: f.cutout ? { ...f.cutout } : null })),
+                            snapshot: store.captureSnapshot(`שינוי מידות "${entry.name}"`)
+                        };
+                        canvas.style.cursor = rHandle.cursor;
+                        canvas.setPointerCapture(e.pointerId);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Priority 2: selected element endpoint handle
+        if (houseSelectedElementId) {
+            const eHandle = renderer.hitTestHouseElementHandle(store.state, houseSelectedElementId, px, py);
+            if (eHandle) {
+                const el = store.getHouseElementById(eHandle.elementId);
+                if (el) {
+                    houseDraggingElement = {
+                        elementId: el.id,
+                        mode: eHandle.endpoint,
+                        startEl: { ...el },
+                        startPtCm: ptCm,
+                        snapshot: store.captureSnapshot(el.kind === 'opening' ? 'עריכת מעבר פתוח' : 'עריכת קיר חופשי')
+                    };
+                    canvas.setPointerCapture(e.pointerId);
+                    updateCanvasCursor(eHandle);
+                    return;
+                }
+            }
+        }
+
+        // Priority 3: freeform wall / opening body drag
+        const hitEl = renderer.hitTestHouseElement(store.state.houseElements, px, py);
+        if (hitEl) {
+            houseSelectedElementId = hitEl.id;
+            houseDraggingElement = {
+                elementId: hitEl.id,
+                mode: 'body',
+                startEl: { ...hitEl },
+                startPtCm: ptCm,
+                snapshot: store.captureSnapshot(hitEl.kind === 'opening' ? 'הזזת מעבר פתוח' : 'הזזת קיר חופשי')
+            };
+            canvas.setPointerCapture(e.pointerId);
+            renderHouseUI();
+            updateStatusBar();
+            updateCanvasCursor();
+            drawCanvasOnly();
+            return;
+        }
+
+        // Priority 4: room body select & drag
         const hitRoom = renderer.hitTestHouseRoom(store.state.rooms, px, py);
         if (hitRoom) {
+            houseSelectedElementId = null;
             houseSelectedRoomId = hitRoom.id;
             store.setActiveRoom(hitRoom.id);
-            const ptCm = renderer.housePxToCm(px, py);
             isDraggingHouseRoom = true;
             houseDragRoomId = hitRoom.id;
-            houseDragStartSnapshot = store.captureSnapshot(`הזזת חדר "${hitRoom.name}"`);
+            houseDragStartSnapshot = store.captureSnapshot(`הזזת "${hitRoom.name}"`);
             houseDragOffsetCm = { x: ptCm.x - hitRoom.houseX, y: ptCm.y - hitRoom.houseY };
             canvas.setPointerCapture(e.pointerId);
+            renderHouseUI();
+            updateStatusBar();
             updateCanvasCursor();
+            drawCanvasOnly();
+            return;
+        }
+
+        // Empty canvas clears element selection
+        if (houseSelectedElementId) {
+            houseSelectedElementId = null;
+            renderHouseUI();
+            updateStatusBar();
             drawCanvasOnly();
         }
         return;
@@ -2032,6 +2332,7 @@ canvas.addEventListener('pointerdown', (e) => {
             if (handleHit.type === 'cutout') {
                 isResizing = true;
                 resizingMode = 'cutout';
+                activeCutoutAxis = handleHit.axis || 'both';
                 dragStartSnapshot = store.captureSnapshot('עריכת שבירת פינה');
                 canvas.style.cursor = handleHit.cursor;
                 canvas.setPointerCapture(e.pointerId);
@@ -2120,7 +2421,89 @@ canvas.addEventListener('pointermove', (e) => {
     // House View move
     if (viewMode === 'house') {
         const ptCm = renderer.housePxToCm(px, py);
+        const snapThresh = Math.max(15, computePixelSnapThreshold(renderer.houseMetrics.scale) * 2.2);
         cursorCoordsValEl.textContent = `${Math.round(ptCm.x)}, ${Math.round(ptCm.y)}`;
+
+        if (houseDrawState) {
+            const isLine = houseDrawState.kind !== 'space';
+            const snap = snapHousePoint(ptCm, store.state.rooms, store.state.houseElements, {
+                snapEnabled: store.state.settings.snapEnabled && !(e.shiftKey && !isLine),
+                gridSnapCm: 10,
+                snapThresholdCm: snapThresh,
+                anchorPt: houseDrawState.p1,
+                lockOrtho: isLine && e.shiftKey,
+                autoOrtho: isLine
+            });
+            houseDrawState.p2 = { x: snap.x, y: snap.y };
+            houseSnapIndicatorCm = snap.snapped ? { x: snap.x, y: snap.y } : null;
+            activeGuides = snap.guides;
+            drawCanvasOnly();
+            return;
+        }
+
+        if (houseResizingRoom) {
+            const res = computeResizedHouseRoom(
+                houseResizingRoom.startRoom,
+                houseResizingRoom.handle,
+                ptCm,
+                store.state.rooms,
+                {
+                    snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
+                    gridSnapCm: 10,
+                    snapThresholdCm: snapThresh
+                }
+            );
+            activeGuides = res.guides;
+            store.resizeRoomTransient(houseResizingRoom.roomId, {
+                houseX: res.houseX,
+                houseY: res.houseY,
+                width: res.width,
+                height: res.height,
+                furnitureShiftX: res.furnitureShiftX,
+                furnitureShiftY: res.furnitureShiftY,
+                baseFurniture: houseResizingRoom.startFurniture,
+                baseReferenceFurniture: houseResizingRoom.startRefFurniture
+            });
+            return;
+        }
+
+        if (houseDraggingElement) {
+            const { elementId, mode: dragM, startEl, startPtCm } = houseDraggingElement;
+            if (dragM === 'body') {
+                const dx = ptCm.x - startPtCm.x;
+                const dy = ptCm.y - startPtCm.y;
+                const step = store.state.settings.snapEnabled && !e.shiftKey ? 10 : 1;
+                const sdx = Math.round(dx / step) * step;
+                const sdy = Math.round(dy / step) * step;
+                store.updateHouseElementTransient(elementId, {
+                    x1: startEl.x1 + sdx,
+                    y1: startEl.y1 + sdy,
+                    x2: startEl.x2 + sdx,
+                    y2: startEl.y2 + sdy
+                });
+            } else {
+                const anchor = dragM === 'p1'
+                    ? { x: startEl.x2, y: startEl.y2 }
+                    : { x: startEl.x1, y: startEl.y1 };
+                const snap = snapHousePoint(ptCm, store.state.rooms, store.state.houseElements, {
+                    snapEnabled: store.state.settings.snapEnabled,
+                    gridSnapCm: 10,
+                    snapThresholdCm: snapThresh,
+                    anchorPt: anchor,
+                    lockOrtho: e.shiftKey,
+                    autoOrtho: true,
+                    ignoreElementId: elementId
+                });
+                activeGuides = snap.guides;
+                if (dragM === 'p1') {
+                    store.updateHouseElementTransient(elementId, { x1: snap.x, y1: snap.y });
+                } else {
+                    store.updateHouseElementTransient(elementId, { x2: snap.x, y2: snap.y });
+                }
+            }
+            return;
+        }
+
         if (isDraggingHouseRoom && houseDragRoomId) {
             const moving = store.getRoomById(houseDragRoomId);
             if (!moving) return;
@@ -2139,12 +2522,38 @@ canvas.addEventListener('pointermove', (e) => {
             store.moveRoomTransient(houseDragRoomId, snapped.x, snapped.y);
             return;
         }
-        const hitRoom = renderer.hitTestHouseRoom(store.state.rooms, px, py);
-        const nextHover = hitRoom ? hitRoom.id : null;
-        if (nextHover !== houseHoveredRoomId) {
-            houseHoveredRoomId = nextHover;
+
+        // Idle hover feedback in draw tools
+        if (houseTool !== 'select') {
+            const snap = snapHousePoint(ptCm, store.state.rooms, store.state.houseElements, {
+                snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
+                gridSnapCm: 10,
+                snapThresholdCm: snapThresh
+            });
+            houseSnapIndicatorCm = snap.snapped ? { x: snap.x, y: snap.y } : null;
             updateCanvasCursor();
             drawCanvasOnly();
+            return;
+        }
+
+        // Idle hover feedback in select tool
+        let hHit = null;
+        if (houseSelectedElementId) {
+            hHit = renderer.hitTestHouseElementHandle(store.state, houseSelectedElementId, px, py);
+        } else {
+            hHit = renderer.hitTestHouseRoomHandle(store.state, houseSelectedRoomId || store.state.activeRoomId, px, py);
+        }
+        const hitEl = hHit ? null : renderer.hitTestHouseElement(store.state.houseElements, px, py);
+        const hitRoom = (hHit || hitEl) ? null : renderer.hitTestHouseRoom(store.state.rooms, px, py);
+        const nextElHover = hitEl ? hitEl.id : null;
+        const nextRoomHover = hitRoom ? hitRoom.id : null;
+        if (nextElHover !== houseHoveredElementId || nextRoomHover !== houseHoveredRoomId || hHit) {
+            houseHoveredElementId = nextElHover;
+            houseHoveredRoomId = nextRoomHover;
+            updateCanvasCursor(hHit);
+            drawCanvasOnly();
+        } else {
+            updateCanvasCursor(null);
         }
         return;
     }
@@ -2221,7 +2630,7 @@ canvas.addEventListener('pointermove', (e) => {
         return;
     }
 
-    // Cutout diamond handle drag
+    // Cutout diamond & inner-edge handle drag
     if (isResizing && resizingMode === 'cutout' && store.state.selectedId) {
         const selected = store.getSelected();
         if (!selected) return;
@@ -2233,7 +2642,8 @@ canvas.addEventListener('pointermove', (e) => {
             {
                 snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
                 gridSnapCm: store.state.settings.gridSnapCm,
-                snapThresholdCm: thresholdCm
+                snapThresholdCm: thresholdCm,
+                axis: activeCutoutAxis
             }
         );
         activeGuides = res.guides;
@@ -2241,7 +2651,7 @@ canvas.addEventListener('pointermove', (e) => {
         return;
     }
 
-    // Outer 8-handle resize drag
+    // Outer edge & corner resize drag
     if (isResizing && activeResizeHandle && store.state.selectedId) {
         const selected = store.getSelected();
         if (!selected) return;
@@ -2262,7 +2672,8 @@ canvas.addEventListener('pointermove', (e) => {
             x: resized.x,
             y: resized.y,
             width: resized.width,
-            height: resized.height
+            height: resized.height,
+            ...(resized.cutout !== undefined ? { cutout: resized.cutout } : {})
         });
         return;
     }
@@ -2330,6 +2741,89 @@ function finishPointerInteraction(e) {
     pendingLockedStartPx = null;
     lockedDragNotified = false;
 
+    if (houseDrawState) {
+        const draw = houseDrawState;
+        houseDrawState = null;
+        houseSnapIndicatorCm = null;
+        activeGuides = [];
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        const { p1, p2 } = draw;
+        if (draw.kind === 'space') {
+            const left = Math.min(p1.x, p2.x);
+            const top = Math.min(p1.y, p2.y);
+            const w = round1(Math.abs(p2.x - p1.x));
+            const h = round1(Math.abs(p2.y - p1.y));
+            if (w >= 50 && h >= 50) {
+                const { kind, name } = inferSpaceKindAndName(w, h, store.state.rooms);
+                const res = store.addRoom({
+                    name,
+                    width: w,
+                    height: h,
+                    houseX: left,
+                    houseY: top,
+                    kind,
+                    switchTo: false
+                });
+                if (res.ok) {
+                    houseSelectedElementId = null;
+                    houseSelectedRoomId = res.room.id;
+                    showToast(`נוסף "${res.room.name}" (${ltrIsolate(`${w}×${h}`)} ס"מ)`, 'success', 2000);
+                } else if (res.error) {
+                    showToast(res.error, 'error', 2600);
+                }
+            } else if (Math.hypot(p2.x - p1.x, p2.y - p1.y) > 8) {
+                showToast(`מינימום לגודל חלל הוא ${ltrIsolate('50×50')} ס"מ`, 'warning', 2200);
+            }
+        } else {
+            const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            if (len >= 20) {
+                const res = store.addHouseElement({
+                    kind: draw.kind,
+                    x1: p1.x,
+                    y1: p1.y,
+                    x2: p2.x,
+                    y2: p2.y
+                });
+                if (res.ok) {
+                    showToast(draw.kind === 'opening' ? 'נוסף מעבר פתוח' : 'נוסף קיר חופשי', 'success', 1800);
+                } else if (res.error) {
+                    showToast(res.error, 'warning', 2200);
+                }
+            } else if (len > 4) {
+                showToast(`האורך המינימלי הוא ${ltrIsolate('20')} ס"מ`, 'warning', 2000);
+            }
+        }
+        updateCanvasCursor();
+        drawCanvasOnly();
+        return;
+    }
+
+    if (houseResizingRoom) {
+        const r = houseResizingRoom;
+        houseResizingRoom = null;
+        activeGuides = [];
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        store.commitRoomTransform(r.roomId, r.snapshot, 'שינוי מידות חלל');
+        updateCanvasCursor();
+        drawCanvasOnly();
+        return;
+    }
+
+    if (houseDraggingElement) {
+        const d = houseDraggingElement;
+        houseDraggingElement = null;
+        activeGuides = [];
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        store.commitHouseElementTransform(
+            d.elementId,
+            d.snapshot,
+            d.startEl.kind === 'opening' ? 'עריכת מעבר פתוח' : 'עריכת קיר חופשי'
+        );
+        updateCanvasCursor();
+        drawCanvasOnly();
+        return;
+    }
+
     if (isDraggingHouseRoom) {
         const id = houseDragRoomId;
         const snap = houseDragStartSnapshot;
@@ -2393,6 +2887,7 @@ function finishPointerInteraction(e) {
         isResizing = false;
         resizingMode = null;
         activeResizeHandle = null;
+        activeCutoutAxis = 'both';
         activeGuides = [];
         if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
         if (id && dragStartSnapshot) {
@@ -2433,9 +2928,11 @@ canvas.addEventListener('pointercancel', finishPointerInteraction);
 canvas.addEventListener('pointerleave', () => {
     cursorCm = null;
     cursorCoordsValEl.textContent = '—';
-    if (!isDragging && !isResizing && !pendingPlacePreset) {
+    if (!isDragging && !isResizing && !pendingPlacePreset && !houseDrawState && !houseResizingRoom && !houseDraggingElement) {
         hoveredId = null;
         houseHoveredRoomId = null;
+        houseHoveredElementId = null;
+        houseSnapIndicatorCm = null;
         if (mode === 'measure') measurePreview = null;
     }
     drawCanvasOnly();
@@ -2444,6 +2941,8 @@ canvas.addEventListener('pointerleave', () => {
 canvas.addEventListener('dblclick', (e) => {
     const { px, py } = getCanvasLocalPos(e);
     if (viewMode === 'house') {
+        if (houseTool !== 'select') return;
+        if (renderer.hitTestHouseElement(store.state.houseElements, px, py)) return;
         const hitRoom = renderer.hitTestHouseRoom(store.state.rooms, px, py);
         if (hitRoom) {
             store.setActiveRoom(hitRoom.id);
@@ -2572,7 +3071,22 @@ updateRoomBtn.addEventListener('click', handleUpdateRoom);
 modeSelectBtn.addEventListener('click', () => setMode('select'));
 modeMeasureBtn.addEventListener('click', () => setMode('measure'));
 exitMeasureBtn.addEventListener('click', () => setMode('select'));
-cancelPlacementBtn.addEventListener('click', clearPlacementMode);
+houseToolSelectBtn.addEventListener('click', () => setHouseTool('select'));
+houseToolSpaceBtn.addEventListener('click', () => setHouseTool('draw-space'));
+houseToolWallBtn.addEventListener('click', () => setHouseTool('draw-wall'));
+houseToolOpeningBtn.addEventListener('click', () => setHouseTool('draw-opening'));
+houseQuickDrawSpaceBtn.addEventListener('click', () => setHouseTool(houseTool === 'draw-space' ? 'select' : 'draw-space'));
+houseQuickDrawWallBtn.addEventListener('click', () => setHouseTool(houseTool === 'draw-wall' ? 'select' : 'draw-wall'));
+houseQuickDrawOpeningBtn.addEventListener('click', () => setHouseTool(houseTool === 'draw-opening' ? 'select' : 'draw-opening'));
+roomKindRoomBtn.addEventListener('click', () => setRoomModalKind('room'));
+roomKindHallwayBtn.addEventListener('click', () => setRoomModalKind('hallway'));
+cancelPlacementBtn.addEventListener('click', () => {
+    if (viewMode === 'house' && houseTool !== 'select') {
+        setHouseTool('select');
+    } else {
+        clearPlacementMode();
+    }
+});
 undoBtn.addEventListener('click', handleUndo);
 redoBtn.addEventListener('click', handleRedo);
 
@@ -2961,7 +3475,16 @@ document.addEventListener('keydown', (e) => {
             return;
         }
         if (viewMode === 'house') {
-            setViewMode('room');
+            if (houseTool !== 'select' || houseDrawState) {
+                setHouseTool('select');
+            } else if (houseSelectedElementId) {
+                houseSelectedElementId = null;
+                renderHouseUI();
+                updateStatusBar();
+                drawCanvasOnly();
+            } else {
+                setViewMode('room');
+            }
             return;
         }
         if (mode === 'measure') {
@@ -3049,6 +3572,25 @@ document.addEventListener('keydown', (e) => {
     }
 
     if (viewMode === 'house') {
+        if ((e.code === 'Delete' || e.code === 'Backspace') && houseSelectedElementId) {
+            e.preventDefault();
+            const el = store.getHouseElementById(houseSelectedElementId);
+            const res = store.deleteHouseElement(houseSelectedElementId);
+            if (res.ok) {
+                houseSelectedElementId = null;
+                showToast(el?.kind === 'opening' ? 'המעבר נמחק' : 'הקיר נמחק', 'info', 1800);
+            }
+            return;
+        }
+        if (e.code === 'KeyR' && !mod && houseTool === 'select' && !houseSelectedElementId) {
+            const targetId = houseSelectedRoomId || store.state.activeRoomId;
+            if (targetId) {
+                e.preventDefault();
+                const res = store.rotateRoom(targetId, e.shiftKey ? -90 : 90);
+                if (res.ok) showToast(`"${res.room.name}" סובב ב-${ltrIsolate(e.shiftKey ? '-90°' : '90°')}`, 'info', 1600);
+            }
+            return;
+        }
         if (e.code === 'Enter' && houseSelectedRoomId) {
             e.preventDefault();
             store.setActiveRoom(houseSelectedRoomId);
@@ -3213,11 +3755,13 @@ buildRoomPresetsGrid(roomPresetsGrid, (preset) => {
         name: preset.name,
         width: preset.width,
         height: preset.height,
+        kind: preset.kind || 'room',
         switchTo: false
     });
     if (res.ok) {
+        houseSelectedElementId = null;
         houseSelectedRoomId = res.room.id;
-        showToast(`נוסף חדר "${res.room.name}" לבית`, 'success', 2000);
+        showToast(`נוסף "${res.room.name}" לבית`, 'success', 2000);
     }
 });
 
@@ -3225,12 +3769,13 @@ buildRoomPresetsGrid(roomPresetsGrid, (preset) => {
 ROOM_PRESETS.forEach((preset) => {
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = 'room-modal-chip';
+    chip.className = 'room-modal-chip' + (preset.kind === 'hallway' ? ' hallway-chip' : '');
     chip.textContent = preset.name;
     chip.addEventListener('click', () => {
         roomModalNameInput.value = preset.name;
         roomModalWidthInput.value = String(preset.width);
         roomModalHeightInput.value = String(preset.height);
+        setRoomModalKind(preset.kind || 'room');
     });
     roomModalPresets.appendChild(chip);
 });

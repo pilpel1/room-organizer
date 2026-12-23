@@ -49,6 +49,9 @@ export const ICONS = {
     group: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1" stroke-dasharray="2.5 2"/>',
     ungroup: '<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/><path d="M16 4h4v4"/><path d="M8 20H4v-4"/>',
     cornerCut: '<path d="M4 4h16v7h-9v9H4z"/><path d="M14 14l6 6" stroke-dasharray="2 2"/>',
+    drawSpace: '<rect x="3" y="5" width="14" height="14" rx="1" stroke-dasharray="3 2"/><path d="M18 3v6"/><path d="M15 6h6"/>',
+    wall: '<path d="M5 19L19 5" stroke-width="2.5"/><circle cx="5" cy="19" r="2" fill="currentColor"/><circle cx="19" cy="5" r="2" fill="currentColor"/>',
+    opening: '<path d="M3 12h4"/><path d="M17 12h4"/><path d="M7 9v6"/><path d="M17 9v6"/><path d="M10 12h4" stroke-dasharray="2 2"/>',
     chevronLeft: '<path d="M15 6l-6 6 6 6"/>',
     chevronRight: '<path d="M9 6l6 6-6 6"/>',
 

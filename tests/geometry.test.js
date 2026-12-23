@@ -9,9 +9,11 @@ import {
     computePlacementPositions,
     computePointDistance,
     computeResizedCutout,
+    computeResizedHouseRoom,
     computeResizedItem,
     computeSnappedPosition,
     computeSnappedRoomPosition,
+    computeWallDistanceSegments,
     computeWallDistances,
     effectiveCutoutToLocal,
     findFurnitureAtPoint,
@@ -28,11 +30,16 @@ import {
     getFurnitureRects,
     getHouseBounds,
     getInnerCornerPoint,
+    getLShapeEdges,
     getMultiBounds,
+    getNearestPointOnFurniture,
+    inferSpaceKindAndName,
     itemIntersectsRect,
     normalizeCutout,
     pointInFurniture,
+    pointToSegmentDistance,
     rotateFurnitureInRoom,
+    snapHousePoint,
     rotateGroupInRoom,
     snapRulerPoint
 } from '../js/geometry.js';
@@ -413,5 +420,243 @@ describe('geometry helpers', () => {
         assert.equal(snapped.x, 400);
         assert.equal(snapped.y, 0);
         assert.equal(snapped.guides.length, 2);
+    });
+
+    it('computes 6 L-shape edges, dual wall distance segments, independent edge resizing, single-axis cutout resizing, and solid nearest point', () => {
+        const testRoom = { width: 400, height: 300 };
+
+        // Exact screenshot case: 225x95 corner sofa rotated 180° at (175, 205), local bottom-right 140x65 => effective top-left 140x65
+        const screenshotSofa = {
+            id: 's1',
+            width: 225,
+            height: 95,
+            x: 175,
+            y: 205,
+            rotation: 180,
+            cutout: { corner: 'bottom-right', width: 140, height: 65 }
+        };
+
+        const edges = getLShapeEdges(screenshotSofa);
+        assert.equal(edges.length, 6);
+        const byId = new Map(edges.map(e => [e.id, e]));
+        assert.deepEqual(
+            { mx: byId.get('n').mx, my: byId.get('n').my, length: byId.get('n').length, isShort: byId.get('n').isShort },
+            { mx: 357.5, my: 205, length: 85, isShort: true }
+        );
+        assert.deepEqual(
+            { mx: byId.get('s').mx, my: byId.get('s').my, length: byId.get('s').length, isShort: byId.get('s').isShort },
+            { mx: 287.5, my: 300, length: 225, isShort: false }
+        );
+        assert.deepEqual(
+            { mx: byId.get('w').mx, my: byId.get('w').my, length: byId.get('w').length, isShort: byId.get('w').isShort },
+            { mx: 175, my: 285, length: 30, isShort: true }
+        );
+        assert.deepEqual(
+            { mx: byId.get('e').mx, my: byId.get('e').my, length: byId.get('e').length, isShort: byId.get('e').isShort },
+            { mx: 400, my: 252.5, length: 95, isShort: false }
+        );
+        assert.deepEqual(
+            { mx: byId.get('cut-x').mx, my: byId.get('cut-x').my, length: byId.get('cut-x').length },
+            { mx: 315, my: 237.5, length: 65 }
+        );
+        assert.deepEqual(
+            { mx: byId.get('cut-y').mx, my: byId.get('cut-y').my, length: byId.get('cut-y').length },
+            { mx: 245, my: 270, length: 140 }
+        );
+
+        // All 4 cutout orientations return 6 valid edges with matching midpoints
+        for (const corner of ['top-left', 'top-right', 'bottom-right', 'bottom-left']) {
+            const sample = {
+                id: `c-${corner}`,
+                width: 200,
+                height: 150,
+                x: 50,
+                y: 40,
+                rotation: 0,
+                cutout: { corner, width: 100, height: 80 }
+            };
+            const sampleEdges = getLShapeEdges(sample);
+            assert.equal(sampleEdges.length, 6);
+            assert.ok(sampleEdges.every(e => e.length > 0 && e.mx === Math.round(((e.x1 + e.x2) / 2) * 10) / 10));
+        }
+
+        // Dual wall distance segments for screenshot corner sofa
+        const segs = computeWallDistanceSegments(screenshotSofa, testRoom);
+        const topSegs = segs.filter(s => s.side === 'top');
+        const leftSegs = segs.filter(s => s.side === 'left');
+        const rightSegs = segs.filter(s => s.side === 'right');
+        const bottomSegs = segs.filter(s => s.side === 'bottom');
+        assert.equal(topSegs.length, 2);
+        assert.equal(leftSegs.length, 2);
+        assert.equal(rightSegs.length, 0);
+        assert.equal(bottomSegs.length, 0);
+        assert.deepEqual(
+            topSegs.map(s => ({ x: s.x1, dist: s.distance, isInner: s.isInner })).sort((a, b) => a.dist - b.dist),
+            [
+                { x: 357.5, dist: 205, isInner: false },
+                { x: 245, dist: 270, isInner: true }
+            ]
+        );
+        assert.deepEqual(
+            leftSegs.map(s => ({ y: s.y1, dist: s.distance, isInner: s.isInner })).sort((a, b) => a.dist - b.dist),
+            [
+                { y: 285, dist: 175, isInner: false },
+                { y: 237.5, dist: 315, isInner: true }
+            ]
+        );
+
+        // Standard rectangle returns 1 segment per non-zero side
+        const rectSegs = computeWallDistanceSegments({ id: 'r', width: 100, height: 60, x: 50, y: 40, rotation: 0 }, testRoom);
+        assert.equal(rectSegs.length, 4);
+        assert.ok(rectSegs.every(s => s.isInner === false));
+        assert.equal(getLShapeEdges({ id: 'r', width: 100, height: 60, x: 50, y: 40, rotation: 0 }), null);
+
+        // Single-edge resizing keeps inner corner stationary at 180° (short 'n' edge)
+        const origInner180 = getInnerCornerPoint(screenshotSofa); // (315, 270)
+        const extendN = computeResizedItem(screenshotSofa, 'n', { x: 357, y: 165 }, testRoom, [], { snapEnabled: false });
+        const afterN = { ...screenshotSofa, ...extendN };
+        assert.equal(afterN.y, 165);
+        assert.equal(afterN.height, 135);
+        assert.equal(afterN.width, 225);
+        assert.deepEqual(getInnerCornerPoint(afterN), origInner180);
+
+        // Clamping stops cleanly at inner - minSize
+        const clampedN = computeResizedItem(screenshotSofa, 'n', { x: 357, y: 290 }, testRoom, [], { snapEnabled: false, minSize: 5 });
+        assert.equal(clampedN.y, 265);
+        assert.deepEqual(getInnerCornerPoint({ ...screenshotSofa, ...clampedN }), origInner180);
+
+        // Short 'w' edge at 0° keeps inner corner stationary
+        const sofa0 = {
+            id: 's0',
+            width: 200,
+            height: 150,
+            x: 60,
+            y: 40,
+            rotation: 0,
+            cutout: { corner: 'top-left', width: 100, height: 80 }
+        };
+        const origInner0 = getInnerCornerPoint(sofa0); // (160, 120)
+        const extendW = computeResizedItem(sofa0, 'w', { x: 30, y: 135 }, testRoom, [], { snapEnabled: false });
+        assert.equal(extendW.x, 30);
+        assert.equal(extendW.width, 230);
+        assert.deepEqual(getInnerCornerPoint({ ...sofa0, ...extendW }), origInner0);
+
+        // Full outer 'e' and 's' edges at 90° keep inner corner stationary
+        const sofa90 = {
+            id: 's90',
+            width: 180,
+            height: 120,
+            x: 50,
+            y: 30,
+            rotation: 90,
+            cutout: { corner: 'bottom-right', width: 90, height: 60 } // effective bottom-left 60x90
+        };
+        const origInner90 = getInnerCornerPoint(sofa90); // (110, 120)
+        const dragE90 = computeResizedItem(sofa90, 'e', { x: 210, y: 100 }, testRoom, [], { snapEnabled: false });
+        assert.deepEqual(getInnerCornerPoint({ ...sofa90, ...dragE90 }), origInner90);
+        const dragS90 = computeResizedItem(sofa90, 's', { x: 100, y: 240 }, testRoom, [], { snapEnabled: false });
+        assert.deepEqual(getInnerCornerPoint({ ...sofa90, ...dragS90 }), origInner90);
+
+        // Single-axis cutout resize modifies only one cutout dimension
+        const cutOnlyX = computeResizedCutout(screenshotSofa, { x: 295, y: 100 }, testRoom, [], { snapEnabled: false, axis: 'x' });
+        assert.equal(cutOnlyX.cutout.width, 120);
+        assert.equal(cutOnlyX.cutout.height, 65);
+        const cutOnlyY = computeResizedCutout(screenshotSofa, { x: 100, y: 255 }, testRoom, [], { snapEnabled: false, axis: 'y' });
+        assert.equal(cutOnlyY.cutout.width, 140);
+        assert.equal(cutOnlyY.cutout.height, 50);
+
+        // getNearestPointOnFurniture snaps void point to nearest solid L-shape edge (not empty bbox)
+        const nearest = getNearestPointOnFurniture(screenshotSofa, { x: 260, y: 240 });
+        assert.deepEqual(nearest, { x: 260, y: 270 }); // 30cm to cut-y vs 55cm to cut-x
+    });
+
+    it('supports House View freeform bounds, snapping, furniture-safe room resizing, segment distance, and hallway inference', () => {
+        const rooms = [
+            { id: 'r1', name: 'חדר ראשי', houseX: 0, houseY: 0, room: { width: 400, height: 300 }, furniture: [] },
+            { id: 'r2', name: 'מטבח', houseX: 520, houseY: 0, room: { width: 300, height: 300 }, furniture: [] }
+        ];
+        const elements = [
+            { id: 'w1', kind: 'wall', x1: -100, y1: 50, x2: 0, y2: 50, thickness: 20 }
+        ];
+
+        // getHouseBounds expands to cover freeform walls
+        const hb = getHouseBounds(rooms, elements);
+        assert.equal(hb.left, -110);
+        assert.equal(hb.right, 820);
+        assert.equal(hb.width, 930);
+
+        // pointToSegmentDistance
+        assert.equal(pointToSegmentDistance(50, 20, 0, 0, 100, 0), 20);
+        assert.equal(pointToSegmentDistance(130, 40, 0, 0, 100, 0), 50);
+
+        // inferSpaceKindAndName detects narrow elongated spaces as hallways with unique names
+        assert.deepEqual(inferSpaceKindAndName(120, 380, rooms), { kind: 'hallway', name: 'מסדרון' });
+        assert.deepEqual(
+            inferSpaceKindAndName(360, 100, [...rooms, { name: 'מסדרון' }]),
+            { kind: 'hallway', name: 'מסדרון 2' }
+        );
+        assert.deepEqual(inferSpaceKindAndName(350, 300, rooms), { kind: 'room', name: 'חדר 3' });
+
+        // snapHousePoint: room corner, wall endpoint, edge, autoOrtho, lockOrtho, and grid fallback
+        const snapCorner = snapHousePoint({ x: 392, y: 8 }, rooms, elements, { snapThresholdCm: 20 });
+        assert.deepEqual({ x: snapCorner.x, y: snapCorner.y, snapped: snapCorner.snapped }, { x: 400, y: 0, snapped: true });
+
+        const snapElEnd = snapHousePoint({ x: -94, y: 55 }, rooms, elements, { snapThresholdCm: 20 });
+        assert.deepEqual({ x: snapElEnd.x, y: snapElEnd.y, snapped: snapElEnd.snapped }, { x: -100, y: 50, snapped: true });
+
+        const snapOrtho = snapHousePoint({ x: 105, y: 200 }, [], [], {
+            snapEnabled: true,
+            anchorPt: { x: 100, y: 50 },
+            autoOrtho: true,
+            snapThresholdCm: 20
+        });
+        assert.equal(snapOrtho.x, 100);
+        assert.equal(snapOrtho.y, 200);
+
+        const snapLock45 = snapHousePoint({ x: 110, y: 90 }, [], [], {
+            snapEnabled: true,
+            anchorPt: { x: 0, y: 0 },
+            lockOrtho: true,
+            snapThresholdCm: 20
+        });
+        assert.ok(Math.abs(snapLock45.x - snapLock45.y) < 0.2);
+
+        const snapGrid = snapHousePoint({ x: 124, y: 187 }, [], [], {
+            snapEnabled: true,
+            gridSnapCm: 10,
+            snapThresholdCm: 10
+        });
+        assert.equal(snapGrid.x, 120);
+        assert.equal(snapGrid.y, 190);
+
+        // computeResizedHouseRoom: empty hallway snaps flush to neighbor room
+        const hall = { id: 'h1', houseX: 400, houseY: 0, room: { width: 105, height: 300 }, furniture: [] };
+        const snapEast = computeResizedHouseRoom(hall, 'e', { x: 514, y: 150 }, rooms, {
+            snapEnabled: true,
+            gridSnapCm: 10,
+            snapThresholdCm: 20
+        });
+        assert.equal(snapEast.width, 120);
+        assert.ok(snapEast.guides.some(g => g.axis === 'x' && g.posCm === 520));
+
+        // computeResizedHouseRoom: furnished room resizing from 'w' keeps furniture fixed & prevents clipping
+        const furnished = {
+            id: 'f1',
+            houseX: 100,
+            houseY: 100,
+            room: { width: 400, height: 300 },
+            furniture: [{ id: 'sofa', x: 50, y: 40, width: 120, height: 80, rotation: 0 }]
+        };
+        const shrinkW = computeResizedHouseRoom(furnished, 'w', { x: 200, y: 200 }, [], { snapEnabled: false });
+        // Cannot shrink past furniture's left wall at houseX = 100 + 50 = 150
+        assert.equal(shrinkW.houseX, 150);
+        assert.equal(shrinkW.width, 350);
+        assert.equal(shrinkW.furnitureShiftX, -50);
+        // Furniture stays at houseX = 150 + (50 + (-50)) = 150
+
+        const expandN = computeResizedHouseRoom(furnished, 'n', { x: 200, y: 60 }, [], { snapEnabled: false });
+        assert.equal(expandN.houseY, 60);
+        assert.equal(expandN.height, 340);
+        assert.equal(expandN.furnitureShiftY, 40);
     });
 });

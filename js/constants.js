@@ -22,13 +22,24 @@ export const DEFAULT_SETTINGS = {
     backgroundFit: 'contain'
 };
 
+export const HOUSE_ELEMENT_LIMITS = {
+    minLength: 20,
+    minThickness: 5,
+    maxThickness: 60,
+    defaultWallThickness: 15,
+    defaultOpeningThickness: 18
+};
+
 export const ROOM_PRESETS = [
-    { id: 'living', name: 'סלון', width: 500, height: 400 },
-    { id: 'bedroom', name: 'חדר שינה', width: 360, height: 320 },
-    { id: 'kitchen', name: 'מטבח', width: 350, height: 300 },
-    { id: 'office', name: 'חדר עבודה', width: 300, height: 280 },
-    { id: 'kids', name: 'חדר ילדים', width: 320, height: 300 },
-    { id: 'bath', name: 'אמבטיה', width: 240, height: 200 }
+    { id: 'living', name: 'סלון', width: 500, height: 400, kind: 'room' },
+    { id: 'bedroom', name: 'חדר שינה', width: 360, height: 320, kind: 'room' },
+    { id: 'kitchen', name: 'מטבח', width: 350, height: 300, kind: 'room' },
+    { id: 'office', name: 'חדר עבודה', width: 300, height: 280, kind: 'room' },
+    { id: 'kids', name: 'חדר ילדים', width: 320, height: 300, kind: 'room' },
+    { id: 'bath', name: 'אמבטיה', width: 240, height: 200, kind: 'room' },
+    { id: 'hallway', name: 'מסדרון', width: 120, height: 380, kind: 'hallway' },
+    { id: 'hallway-wide', name: 'מסדרון רוחבי', width: 380, height: 120, kind: 'hallway' },
+    { id: 'foyer', name: 'מבואה', width: 200, height: 160, kind: 'hallway' }
 ];
 
 export const COLOR_SWATCHES = [

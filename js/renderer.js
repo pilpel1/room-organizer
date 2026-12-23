@@ -2,7 +2,7 @@ import { ROOM_PADDING } from './constants.js';
 import {
     computeFurnitureDistance,
     computePointDistance,
-    computeWallDistances,
+    computeWallDistanceSegments,
     formatCm,
     formatCount,
     formatDistanceLabel,
@@ -14,9 +14,13 @@ import {
     getHouseBounds,
     getInnerCornerPoint,
     getLargestFurnitureRect,
+    getLShapeEdges,
     getMultiBounds,
+    getNearestPointOnFurniture,
+    inferSpaceKindAndName,
     ltrIsolate,
-    normalizeCutout
+    normalizeCutout,
+    pointToSegmentDistance
 } from './geometry.js';
 
 const FONT_FAMILY = "'Heebo', 'Segoe UI', Arial, sans-serif";
@@ -39,6 +43,7 @@ const COLOR_RED_PREVIEW = 'rgba(184, 50, 39, 0.65)';
 const COLOR_WALL_SHELL = '#2B343E';
 const COLOR_WALL_INNER = '#11161C';
 const COLOR_WALL_OUTER = '#1A2129';
+const COLOR_HALLWAY_FLOOR = '#FAF8F4';
 
 const COLOR_GRID_MINOR = '#F1F3F5';
 const COLOR_GRID_MED = '#E2E6EB';
@@ -179,13 +184,6 @@ function drawLockBadge(ctx, cx, cy) {
     ctx.restore();
 }
 
-function getNearestPointOnBounds(bounds, pt) {
-    return {
-        x: Math.max(bounds.left, Math.min(bounds.right, pt.x)),
-        y: Math.max(bounds.top, Math.min(bounds.bottom, pt.y))
-    };
-}
-
 export class RoomRenderer {
     constructor(canvas) {
         this.canvas = canvas;
@@ -260,9 +258,9 @@ export class RoomRenderer {
         return this.metrics;
     }
 
-    computeHouseMetrics(rooms, viewportWidth, viewportHeight, houseZoom = 1) {
+    computeHouseMetrics(rooms, viewportWidth, viewportHeight, houseZoom = 1, houseElements = []) {
         const pad = 72;
-        const bounds = getHouseBounds(rooms);
+        const bounds = getHouseBounds(rooms, houseElements);
         const safeW = Math.max(100, bounds.width);
         const safeH = Math.max(100, bounds.height);
         const availW = Math.max(120, viewportWidth - pad * 2 - 40);
@@ -351,6 +349,103 @@ export class RoomRenderer {
         return null;
     }
 
+    _getHouseRoomSelectionGeometry(entry, m = this.houseMetrics) {
+        const rx = m.offsetX + (Number(entry.houseX) || 0) * m.scale;
+        const ry = m.offsetY + (Number(entry.houseY) || 0) * m.scale;
+        const rw = Math.round(entry.room.width * m.scale);
+        const rh = Math.round(entry.room.height * m.scale);
+        const wallT = Math.max(4, Math.min(WALL_THICKNESS, Math.round(m.scale * 12)));
+        const handles = [
+            { id: 'nw', x: rx, y: ry, cursor: 'nwse-resize', isCorner: true },
+            { id: 'ne', x: rx + rw, y: ry, cursor: 'nesw-resize', isCorner: true },
+            { id: 'se', x: rx + rw, y: ry + rh, cursor: 'nwse-resize', isCorner: true },
+            { id: 'sw', x: rx, y: ry + rh, cursor: 'nesw-resize', isCorner: true }
+        ];
+        if (rw >= 28) {
+            handles.push(
+                { id: 'n', x: rx + rw / 2, y: ry, cursor: 'ns-resize', isCorner: false },
+                { id: 's', x: rx + rw / 2, y: ry + rh, cursor: 'ns-resize', isCorner: false }
+            );
+        }
+        if (rh >= 28) {
+            handles.push(
+                { id: 'e', x: rx + rw, y: ry + rh / 2, cursor: 'ew-resize', isCorner: false },
+                { id: 'w', x: rx, y: ry + rh / 2, cursor: 'ew-resize', isCorner: false }
+            );
+        }
+        // Bottom-center rotate knob so it never collides with the room header tag above
+        const rotate = {
+            x: rx + rw / 2,
+            y: ry + rh + wallT + 16,
+            anchorX: rx + rw / 2,
+            anchorY: ry + rh
+        };
+        return { rx, ry, rw, rh, wallT, handles, rotate };
+    }
+
+    hitTestHouseRoomHandle(state, selectedRoomId, px, py) {
+        if (!state || !selectedRoomId) return null;
+        const entry = (state.rooms || []).find(r => r.id === selectedRoomId);
+        if (!entry) return null;
+        const geom = this._getHouseRoomSelectionGeometry(entry, this.houseMetrics);
+
+        if (Math.hypot(px - geom.rotate.x, py - geom.rotate.y) <= HANDLE_HIT_RADIUS) {
+            return { type: 'house-room-rotate', roomId: entry.id, cursor: 'pointer' };
+        }
+
+        let best = null;
+        for (const h of geom.handles) {
+            const dist = Math.hypot(px - h.x, py - h.y);
+            if (dist <= HANDLE_HIT_RADIUS) {
+                if (!best || dist < best.dist - 0.5 || (Math.abs(dist - best.dist) <= 0.5 && h.isCorner && !best.isCorner)) {
+                    best = { ...h, dist };
+                }
+            }
+        }
+        if (best) {
+            return { type: 'house-room-resize', roomId: entry.id, handle: best.id, cursor: best.cursor };
+        }
+        return null;
+    }
+
+    hitTestHouseElementHandle(state, selectedElementId, px, py) {
+        if (!state || !selectedElementId) return null;
+        const el = (state.houseElements || []).find(e => e.id === selectedElementId);
+        if (!el) return null;
+        const p1 = this.houseCmToPx(el.x1, el.y1);
+        const p2 = this.houseCmToPx(el.x2, el.y2);
+        const d1 = Math.hypot(px - p1.x, py - p1.y);
+        const d2 = Math.hypot(px - p2.x, py - p2.y);
+        if (d1 <= HANDLE_HIT_RADIUS && d1 <= d2) {
+            return { type: 'house-element-endpoint', elementId: el.id, endpoint: 'p1', cursor: 'move' };
+        }
+        if (d2 <= HANDLE_HIT_RADIUS) {
+            return { type: 'house-element-endpoint', elementId: el.id, endpoint: 'p2', cursor: 'move' };
+        }
+        return null;
+    }
+
+    hitTestHouseElement(elements, px, py) {
+        const list = Array.isArray(elements) ? elements : [];
+        let best = null;
+        const tolPx = 10;
+        for (let i = list.length - 1; i >= 0; i--) {
+            const el = list[i];
+            if (!el) continue;
+            const p1 = this.houseCmToPx(el.x1, el.y1);
+            const p2 = this.houseCmToPx(el.x2, el.y2);
+            const d = pointToSegmentDistance(px, py, p1.x, p1.y, p2.x, p2.y);
+            if (d <= tolPx) {
+                const isOpening = el.kind === 'opening';
+                const bestIsOpening = best?.el.kind === 'opening';
+                if (!best || (isOpening && !bestIsOpening) || (isOpening === bestIsOpening && d < best.d)) {
+                    best = { el, d };
+                }
+            }
+        }
+        return best ? best.el : null;
+    }
+
     _getSelectionGeometry(item, m = this.metrics) {
         const eff = getEffectiveSize(item);
         const effCutout = getEffectiveCutout(item);
@@ -370,21 +465,26 @@ export class RoomRenderer {
         ];
         const handles = allCorners.filter(hd => hd.id !== hiddenCorner);
 
-        if (w >= 28) {
-            handles.push(
-                { id: 'n', x: cx, y, cursor: 'ns-resize', isCorner: false },
-                { id: 's', x: cx, y: y + h, cursor: 'ns-resize', isCorner: false }
-            );
-        }
-        if (h >= 28) {
-            handles.push(
-                { id: 'e', x: x + w, y: cy, cursor: 'ew-resize', isCorner: false },
-                { id: 'w', x, y: cy, cursor: 'ew-resize', isCorner: false }
-            );
-        }
-
         let cutoutHandle = null;
+        let rotateX = cx;
+
         if (effCutout) {
+            const lEdges = getLShapeEdges(item) || [];
+            for (const edge of lEdges) {
+                const minEdgePx = edge.isShort ? 18 : 28;
+                if (edge.length * m.scale >= minEdgePx) {
+                    handles.push({
+                        id: edge.id,
+                        x: m.offsetX + edge.mx * m.scale,
+                        y: m.offsetY + edge.my * m.scale,
+                        cursor: edge.cursor,
+                        isCorner: false,
+                        kind: edge.kind,
+                        axis: edge.axis
+                    });
+                }
+            }
+
             const inner = getInnerCornerPoint(item);
             if (inner) {
                 const cursor = (effCutout.corner === 'top-left' || effCutout.corner === 'bottom-right')
@@ -397,12 +497,30 @@ export class RoomRenderer {
                     effCutout
                 };
             }
+
+            const topEdge = lEdges.find(e => e.id === 'n');
+            if (topEdge) {
+                rotateX = m.offsetX + topEdge.mx * m.scale;
+            }
+        } else {
+            if (w >= 28) {
+                handles.push(
+                    { id: 'n', x: cx, y, cursor: 'ns-resize', isCorner: false },
+                    { id: 's', x: cx, y: y + h, cursor: 'ns-resize', isCorner: false }
+                );
+            }
+            if (h >= 28) {
+                handles.push(
+                    { id: 'e', x: x + w, y: cy, cursor: 'ew-resize', isCorner: false },
+                    { id: 'w', x, y: cy, cursor: 'ew-resize', isCorner: false }
+                );
+            }
         }
 
         const rotate = {
-            x: cx,
+            x: rotateX,
             y: y - ROTATE_OFFSET_PX,
-            anchorX: cx,
+            anchorX: rotateX,
             anchorY: y
         };
 
@@ -439,31 +557,61 @@ export class RoomRenderer {
             return { type: 'rotate', cursor: 'pointer' };
         }
 
-        // Test inner cutout diamond handle before outer edge handles
+        const candidates = [];
         if (geom.cutoutHandle) {
-            if (Math.hypot(px - geom.cutoutHandle.x, py - geom.cutoutHandle.y) <= HANDLE_HIT_RADIUS + 1) {
-                return { type: 'cutout', cursor: geom.cutoutHandle.cursor };
+            candidates.push({
+                type: 'cutout',
+                axis: 'both',
+                x: geom.cutoutHandle.x,
+                y: geom.cutoutHandle.y,
+                cursor: geom.cutoutHandle.cursor,
+                isCorner: true,
+                hitRadius: HANDLE_HIT_RADIUS + 1
+            });
+        }
+        for (const h of geom.handles) {
+            if (h.kind === 'cutout') {
+                candidates.push({
+                    type: 'cutout',
+                    axis: h.axis,
+                    x: h.x,
+                    y: h.y,
+                    cursor: h.cursor,
+                    isCorner: false,
+                    hitRadius: HANDLE_HIT_RADIUS
+                });
+            } else {
+                candidates.push({
+                    type: 'resize',
+                    handle: h.id,
+                    x: h.x,
+                    y: h.y,
+                    cursor: h.cursor,
+                    isCorner: h.isCorner,
+                    hitRadius: HANDLE_HIT_RADIUS
+                });
             }
         }
 
         let best = null;
-        for (const h of geom.handles) {
-            const dist = Math.hypot(px - h.x, py - h.y);
-            if (dist <= HANDLE_HIT_RADIUS) {
+        for (const c of candidates) {
+            const dist = Math.hypot(px - c.x, py - c.y);
+            if (dist <= c.hitRadius) {
                 if (
                     !best ||
                     dist < best.dist - 0.5 ||
-                    (Math.abs(dist - best.dist) <= 0.5 && h.isCorner && !best.isCorner)
+                    (Math.abs(dist - best.dist) <= 0.5 && c.isCorner && !best.isCorner)
                 ) {
-                    best = { id: h.id, cursor: h.cursor, dist, isCorner: h.isCorner };
+                    best = { ...c, dist };
                 }
             }
         }
 
-        if (best) {
-            return { type: 'resize', handle: best.id, cursor: best.cursor };
+        if (!best) return null;
+        if (best.type === 'cutout') {
+            return { type: 'cutout', axis: best.axis, cursor: best.cursor };
         }
-        return null;
+        return { type: 'resize', handle: best.handle, cursor: best.cursor };
     }
 
     render(state, overlay = {}) {
@@ -1468,7 +1616,10 @@ export class RoomRenderer {
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(rotate.anchorX, rotate.anchorY);
-        ctx.lineTo(rotate.x, rotate.y + ROTATE_KNOB_RADIUS);
+        const tetherEndY = rotate.y < rotate.anchorY
+            ? rotate.y + ROTATE_KNOB_RADIUS
+            : rotate.y - ROTATE_KNOB_RADIUS;
+        ctx.lineTo(rotate.x, tetherEndY);
         ctx.stroke();
 
         ctx.beginPath();
@@ -1719,34 +1870,24 @@ export class RoomRenderer {
     }
 
     _drawWallDistances(ctx, item, room, m) {
-        const b = getFurnitureBounds(item);
-        const d = computeWallDistances(item, room);
+        const rawSegments = computeWallDistanceSegments(item, room);
+        if (rawSegments.length === 0) return;
+
         const { offsetX, offsetY, scale, roomPxW, roomPxH, cssWidth, cssHeight } = m;
 
-        const leftPx = offsetX + b.left * scale;
-        const rightPx = offsetX + b.right * scale;
-        const topPx = offsetY + b.top * scale;
-        const bottomPx = offsetY + b.bottom * scale;
-        const cxPx = offsetX + b.cx * scale;
-        const cyPx = offsetY + b.cy * scale;
+        const segments = rawSegments.map(s => ({
+            side: s.side,
+            x1: offsetX + s.x1 * scale,
+            y1: offsetY + s.y1 * scale,
+            x2: offsetX + s.x2 * scale,
+            y2: offsetY + s.y2 * scale,
+            label: formatCm(s.distance),
+            isInner: s.isInner
+        }));
 
         ctx.save();
         ctx.strokeStyle = COLOR_COBALT_HAIRLINE;
         ctx.lineWidth = 1;
-
-        const segments = [];
-        if (d.left >= 1) {
-            segments.push({ side: 'left', x1: offsetX, y1: cyPx, x2: leftPx, y2: cyPx, label: formatCm(d.left) });
-        }
-        if (d.right >= 1) {
-            segments.push({ side: 'right', x1: rightPx, y1: cyPx, x2: offsetX + roomPxW, y2: cyPx, label: formatCm(d.right) });
-        }
-        if (d.top >= 1) {
-            segments.push({ side: 'top', x1: cxPx, y1: offsetY, x2: cxPx, y2: topPx, label: formatCm(d.top) });
-        }
-        if (d.bottom >= 1) {
-            segments.push({ side: 'bottom', x1: cxPx, y1: bottomPx, x2: cxPx, y2: offsetY + roomPxH, label: formatCm(d.bottom) });
-        }
 
         // Dashed blueprint hairlines
         ctx.setLineDash([3, 3]);
@@ -1782,33 +1923,108 @@ export class RoomRenderer {
         }
         ctx.stroke();
 
-        // Compact badges — NEVER suppress tight clearances; use leader offset when < 34px
+        // Track placed boxes (starting with rotate knob footprint) to prevent overlaps
+        const placed = [];
+        if (item && item.id && !item.isFixed) {
+            const rot = this._getSelectionGeometry(item, m).rotate;
+            const rr = ROTATE_KNOB_RADIUS + 4;
+            placed.push({ left: rot.x - rr, top: rot.y - rr, right: rot.x + rr, bottom: rot.y + rr });
+        }
+
+        const overlapsAny = (box) => placed.some(p =>
+            box.left < p.right && box.right > p.left && box.top < p.bottom && box.bottom > p.top
+        );
+
+        const makeBox = (cx, cy, w, h, pad = 3) => ({
+            left: cx - w / 2 - pad,
+            top: cy - h / 2 - pad,
+            right: cx + w / 2 + pad,
+            bottom: cy + h / 2 + pad
+        });
+
+        const clampCenter = (cx, cy, w, h) => {
+            const minX = offsetX + w / 2 + 2;
+            const maxX = offsetX + roomPxW - w / 2 - 2;
+            const minY = offsetY + h / 2 + 2;
+            const maxY = offsetY + roomPxH - h / 2 - 2;
+            return {
+                x: maxX >= minX ? Math.max(minX, Math.min(maxX, cx)) : cx,
+                y: maxY >= minY ? Math.max(minY, Math.min(maxY, cy)) : cy
+            };
+        };
+
+        // Compact badges — NEVER suppress tight clearances; avoid overlaps deterministically
+        const fractions = [0.5, 0.34, 0.66, 0.22, 0.78];
         for (const s of segments) {
             const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
-            const mx = (s.x1 + s.x2) / 2;
-            const my = (s.y1 + s.y2) / 2;
+            const fontSize = len >= 34 ? 9.5 : 9;
+            ctx.direction = 'rtl';
+            ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
+            const bw = ctx.measureText(s.label).width + 13;
+            const bh = fontSize + 7;
 
             if (len >= 34) {
-                this._drawBadge(ctx, mx, my, s.label, '#FFFFFF', COLOR_COBALT, COLOR_COBALT_BORDER, 9.5);
-            } else {
-                let bx = mx;
-                let by = my;
-                if (s.side === 'left' || s.side === 'right') {
-                    const offsetDir = my + 24 < cssHeight ? 1 : -1;
-                    by = my + offsetDir * 19;
-                    bx = Math.max(offsetX + 26, Math.min(offsetX + roomPxW - 26, mx));
-                } else {
-                    const offsetDir = mx + 44 < cssWidth ? 1 : -1;
-                    bx = mx + offsetDir * 30;
-                    by = Math.max(offsetY + 12, Math.min(offsetY + roomPxH - 12, my));
+                let chosen = null;
+                for (const t of fractions) {
+                    const rx = s.x1 + (s.x2 - s.x1) * t;
+                    const ry = s.y1 + (s.y2 - s.y1) * t;
+                    const clamped = clampCenter(rx, ry, bw, bh);
+                    const box = makeBox(clamped.x, clamped.y, bw, bh);
+                    if (!overlapsAny(box)) {
+                        chosen = { x: clamped.x, y: clamped.y, box };
+                        break;
+                    }
                 }
+                if (!chosen) {
+                    const fallback = clampCenter((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2, bw, bh);
+                    chosen = { x: fallback.x, y: fallback.y, box: makeBox(fallback.x, fallback.y, bw, bh) };
+                }
+                placed.push(chosen.box);
+                this._drawBadge(ctx, chosen.x, chosen.y, s.label, '#FFFFFF', COLOR_COBALT, COLOR_COBALT_BORDER, fontSize);
+            } else {
+                const mx = (s.x1 + s.x2) / 2;
+                const my = (s.y1 + s.y2) / 2;
+                const isHoriz = s.side === 'left' || s.side === 'right';
+                const dirs = isHoriz
+                    ? (my + 24 < cssHeight ? [1, -1] : [-1, 1])
+                    : (mx + 44 < cssWidth ? [1, -1] : [-1, 1]);
+
+                let chosen = null;
+                for (const dir of dirs) {
+                    let bx = mx;
+                    let by = my;
+                    if (isHoriz) {
+                        by = my + dir * 19;
+                        bx = Math.max(offsetX + bw / 2 + 2, Math.min(offsetX + roomPxW - bw / 2 - 2, mx));
+                    } else {
+                        bx = mx + dir * 30;
+                        by = Math.max(offsetY + bh / 2 + 2, Math.min(offsetY + roomPxH - bh / 2 - 2, my));
+                    }
+                    const box = makeBox(bx, by, bw, bh);
+                    if (!overlapsAny(box)) {
+                        chosen = { bx, by, box };
+                        break;
+                    }
+                }
+                if (!chosen) {
+                    const dir = dirs[0];
+                    const bx = isHoriz
+                        ? Math.max(offsetX + bw / 2 + 2, Math.min(offsetX + roomPxW - bw / 2 - 2, mx))
+                        : mx + dir * 30;
+                    const by = isHoriz
+                        ? my + dir * 19
+                        : Math.max(offsetY + bh / 2 + 2, Math.min(offsetY + roomPxH - bh / 2 - 2, my));
+                    chosen = { bx, by, box: makeBox(bx, by, bw, bh) };
+                }
+
+                placed.push(chosen.box);
                 ctx.strokeStyle = 'rgba(15, 76, 129, 0.40)';
                 ctx.lineWidth = 0.9;
                 ctx.beginPath();
                 ctx.moveTo(mx, my);
-                ctx.lineTo(bx, by);
+                ctx.lineTo(chosen.bx, chosen.by);
                 ctx.stroke();
-                this._drawBadge(ctx, bx, by, s.label, '#FFFFFF', COLOR_COBALT, COLOR_COBALT_BORDER, 9);
+                this._drawBadge(ctx, chosen.bx, chosen.by, s.label, '#FFFFFF', COLOR_COBALT, COLOR_COBALT_BORDER, fontSize);
             }
         }
 
@@ -1855,7 +2071,7 @@ export class RoomRenderer {
                 ? 'חפיפה (0 ס"מ)'
                 : (dist.edgeDistance === 0 ? 'צמודים (0 ס"מ)' : formatDistanceLabel(dist.edgeDistance));
         } else if (preview.toPointCm && Number.isFinite(preview.toPointCm.x) && Number.isFinite(preview.toPointCm.y)) {
-            const p1 = getNearestPointOnBounds(getFurnitureBounds(fromItem), preview.toPointCm);
+            const p1 = getNearestPointOnFurniture(fromItem, preview.toPointCm);
             x1Cm = p1.x;
             y1Cm = p1.y;
             x2Cm = preview.toPointCm.x;
@@ -2116,6 +2332,11 @@ export class RoomRenderer {
         const {
             hoveredRoomId = null,
             selectedRoomId = null,
+            selectedElementId = null,
+            hoveredElementId = null,
+            resizingRoomId = null,
+            drawPreview = null,
+            snapIndicatorCm = null,
             guides = [],
             isExport = false,
             exportFooter = ''
@@ -2123,7 +2344,8 @@ export class RoomRenderer {
 
         const { scale, offsetX, offsetY, cssWidth, cssHeight, dpr, bounds } = m;
         const rooms = state.rooms || [];
-        const activeRoomId = selectedRoomId || state.activeRoomId;
+        const houseElements = state.houseElements || [];
+        const activeRoomId = selectedRoomId === undefined ? state.activeRoomId : selectedRoomId;
 
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2176,7 +2398,7 @@ export class RoomRenderer {
             ctx.restore();
         }
 
-        // Draw rooms in 3 crisp architectural passes so flush shared walls never cover a neighbor's door/furniture
+        // Draw rooms in crisp architectural passes so flush shared walls never cover a neighbor's door/furniture
         const roomBoxes = rooms.map((entry) => {
             const rx = offsetX + (Number(entry.houseX) || 0) * scale;
             const ry = offsetY + (Number(entry.houseY) || 0) * scale;
@@ -2190,8 +2412,9 @@ export class RoomRenderer {
                 rw,
                 rh,
                 wallT,
-                isActive: !isExport && entry.id === activeRoomId,
-                isHovered: !isExport && entry.id === hoveredRoomId
+                isHallway: entry.kind === 'hallway',
+                isActive: !isExport && !selectedElementId && entry.id === activeRoomId,
+                isHovered: !isExport && !hoveredElementId && entry.id === hoveredRoomId
             };
         });
 
@@ -2212,12 +2435,12 @@ export class RoomRenderer {
             ctx.fillRect(rx - wallT, ry - wallT, rw + wallT * 2, rh + wallT * 2);
         }
 
-        // Pass 2: Crisp room interiors, 1m grids, and furniture (never covered by adjacent wall shells)
+        // Pass 2: Crisp room & hallway interiors, 1m grids, and furniture
         for (const box of roomBoxes) {
-            const { entry, rx, ry, rw, rh } = box;
+            const { entry, rx, ry, rw, rh, isHallway } = box;
             const rm = { offsetX: rx, offsetY: ry, scale, roomPxW: rw, roomPxH: rh };
 
-            ctx.fillStyle = '#FFFFFF';
+            ctx.fillStyle = isHallway ? COLOR_HALLWAY_FLOOR : '#FFFFFF';
             ctx.fillRect(rx, ry, rw, rh);
 
             ctx.save();
@@ -2226,7 +2449,7 @@ export class RoomRenderer {
             ctx.clip();
 
             if (100 * scale >= 12) {
-                ctx.strokeStyle = COLOR_GRID_MED;
+                ctx.strokeStyle = isHallway ? 'rgba(90, 70, 52, 0.12)' : COLOR_GRID_MED;
                 ctx.lineWidth = 1;
                 ctx.beginPath();
                 for (let gx = 100; gx < entry.room.width; gx += 100) {
@@ -2242,6 +2465,26 @@ export class RoomRenderer {
                 ctx.stroke();
             }
 
+            // Subtle architectural corridor centerline indicator for hallways
+            if (isHallway && rw >= 24 && rh >= 24) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(90, 70, 52, 0.24)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                if (rh >= rw) {
+                    const cx = snapHalf(rx + rw / 2);
+                    ctx.moveTo(cx, ry + 8);
+                    ctx.lineTo(cx, ry + rh - 8);
+                } else {
+                    const cy = snapHalf(ry + rh / 2);
+                    ctx.moveTo(rx + 8, cy);
+                    ctx.lineTo(rx + rw - 8, cy);
+                }
+                ctx.stroke();
+                ctx.restore();
+            }
+
             for (const item of entry.furniture || []) {
                 this._drawFurniture(ctx, item, rm, {
                     isSelected: false,
@@ -2254,44 +2497,238 @@ export class RoomRenderer {
             ctx.restore();
         }
 
-        // Pass 3: Partition wall seam, active/hover borders & room header tags on top
+        // Pass 3: Partition wall seam & freeform walls
         for (const box of roomBoxes) {
-            const { entry, rx, ry, rw, rh, wallT, isActive, isHovered } = box;
+            const { rx, ry, rw, rh } = box;
             ctx.save();
             ctx.strokeStyle = COLOR_WALL_SHELL;
             ctx.lineWidth = 2;
             ctx.strokeRect(rx, ry, rw, rh);
             ctx.restore();
+        }
 
-            if (isActive || isHovered) {
+        for (const el of houseElements) {
+            if (!el || el.kind !== 'wall') continue;
+            const x1 = offsetX + el.x1 * scale;
+            const y1 = offsetY + el.y1 * scale;
+            const x2 = offsetX + el.x2 * scale;
+            const y2 = offsetY + el.y2 * scale;
+            const lw = Math.max(4, Math.min(WALL_THICKNESS + 2, Math.round(scale * (el.thickness * 0.55))));
+            ctx.save();
+            ctx.strokeStyle = COLOR_WALL_SHELL;
+            ctx.lineWidth = lw;
+            ctx.lineCap = 'square';
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Pass 3.5: Freeform open passages carved cleanly through walls
+        const defaultWallT = Math.max(4, Math.min(WALL_THICKNESS, Math.round(scale * 12)));
+        for (const el of houseElements) {
+            if (!el || el.kind !== 'opening') continue;
+            this._drawHouseOpening(ctx, el, m, defaultWallT);
+        }
+
+        // Pass 4: Interactive borders, handles, element selections, previews & badges
+        if (!isExport) {
+            for (const box of roomBoxes) {
+                const { rx, ry, rw, rh, wallT, isActive, isHovered } = box;
+                if (isActive || isHovered) {
+                    ctx.save();
+                    ctx.strokeStyle = COLOR_COBALT;
+                    ctx.lineWidth = isActive ? 2.2 : 1.6;
+                    ctx.strokeRect(rx - wallT / 2, ry - wallT / 2, rw + wallT, rh + wallT);
+                    ctx.restore();
+                }
+            }
+
+            // Selected room resize handles & bottom-center rotate knob
+            const selBox = roomBoxes.find(b => b.isActive);
+            if (selBox) {
+                const geom = this._getHouseRoomSelectionGeometry(selBox.entry, m);
                 ctx.save();
+                // Rotate knob tether & knob
+                this._drawRotateKnob(ctx, geom.rotate);
+
+                // 8 square resize handles
+                const half = HANDLE_SIZE / 2;
+                ctx.fillStyle = '#FFFFFF';
                 ctx.strokeStyle = COLOR_COBALT;
-                ctx.lineWidth = isActive ? 2.5 : 1.8;
-                ctx.strokeRect(rx - wallT / 2, ry - wallT / 2, rw + wallT, rh + wallT);
+                ctx.lineWidth = 1.5;
+                for (const hd of geom.handles) {
+                    const hx = Math.round(hd.x - half) + 0.5;
+                    const hy = Math.round(hd.y - half) + 0.5;
+                    ctx.fillRect(hx, hy, HANDLE_SIZE - 1, HANDLE_SIZE - 1);
+                    ctx.strokeRect(hx, hy, HANDLE_SIZE - 1, HANDLE_SIZE - 1);
+                }
+
+                if (resizingRoomId === selBox.entry.id) {
+                    const areaSqm = ((selBox.entry.room.width * selBox.entry.room.height) / 10000).toFixed(1);
+                    const tag = `${ltrIsolate(`${selBox.entry.room.width}×${selBox.entry.room.height}`)} ס"מ (${ltrIsolate(areaSqm)} מ"ר)`;
+                    this._drawBadge(ctx, geom.rx + geom.rw / 2, geom.ry + geom.rh / 2, tag, COLOR_COBALT, '#FFFFFF', '#0A355C', 10.5);
+                }
                 ctx.restore();
             }
 
+            // Hovered / selected freeform wall or opening chrome
+            for (const el of houseElements) {
+                if (!el) continue;
+                const isElSel = el.id === selectedElementId;
+                const isElHov = el.id === hoveredElementId;
+                if (!isElSel && !isElHov) continue;
+
+                const x1 = offsetX + el.x1 * scale;
+                const y1 = offsetY + el.y1 * scale;
+                const x2 = offsetX + el.x2 * scale;
+                const y2 = offsetY + el.y2 * scale;
+                ctx.save();
+                ctx.strokeStyle = COLOR_COBALT;
+                ctx.lineWidth = isElSel ? 2.4 : 1.7;
+                ctx.setLineDash(isElSel ? [5, 3] : [3, 3]);
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                if (isElSel) {
+                    for (const [hx, hy] of [[x1, y1], [x2, y2]]) {
+                        ctx.beginPath();
+                        ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+                        ctx.fillStyle = '#FFFFFF';
+                        ctx.fill();
+                        ctx.strokeStyle = COLOR_COBALT;
+                        ctx.lineWidth = 1.8;
+                        ctx.stroke();
+                    }
+                    const len = Math.hypot(el.x2 - el.x1, el.y2 - el.y1);
+                    const label = `${el.kind === 'opening' ? 'מעבר' : 'קיר'} · ${formatCm(len)}`;
+                    const { bx, by } = this._offsetBadgePerpendicular(x1, y1, x2, y2, 16, m);
+                    this._drawBadge(ctx, bx, by, label, COLOR_COBALT, '#FFFFFF', '#0A355C', 10);
+                }
+                ctx.restore();
+            }
+        }
+
+        // Room header tags drawn after walls/openings with responsive verbosity & collision-free vertical stagger
+        const placedHeaders = [];
+        const headerOverlaps = (box) => placedHeaders.some(p =>
+            box.left < p.right && box.right > p.left && box.top < p.bottom && box.bottom > p.top
+        );
+        const headerFontSize = 10;
+        const headerH = headerFontSize + 7;
+
+        for (const box of roomBoxes) {
+            const { entry, rx, ry, rw, wallT, isActive, isHallway } = box;
             const areaSqm = ((entry.room.width * entry.room.height) / 10000).toFixed(1);
-            const tagLabel = `${entry.name} · ${ltrIsolate(`${entry.room.width}×${entry.room.height}`)} (${ltrIsolate(areaSqm)} מ"ר)`;
-            const headerY = ry - wallT - 15;
+            const showKind = isHallway && !entry.name.includes('מסדרון') && !entry.name.includes('מבואה');
+            const namePart = showKind ? `${entry.name} (מסדרון)` : entry.name;
+
+            let tagLabel;
+            if (rw >= 185) {
+                tagLabel = `${namePart} · ${ltrIsolate(`${entry.room.width}×${entry.room.height}`)} (${ltrIsolate(areaSqm)} מ"ר)`;
+            } else if (rw >= 115) {
+                tagLabel = `${namePart} · ${ltrIsolate(`${entry.room.width}×${entry.room.height}`)}`;
+            } else {
+                tagLabel = entry.name;
+            }
+
+            ctx.save();
+            ctx.direction = 'rtl';
+            ctx.font = `600 ${headerFontSize}px ${FONT_FAMILY}`;
+            const bw = ctx.measureText(tagLabel).width + 13;
+            ctx.restore();
+
+            const anchorX = rx + rw / 2;
+            const minCx = bw / 2 + 6;
+            const maxCx = cssWidth - bw / 2 - 6;
+            const cx = maxCx >= minCx ? Math.max(minCx, Math.min(maxCx, anchorX)) : anchorX;
+            const baseCy = Math.max(14, ry - wallT - 15);
+            let cy = baseCy;
+
+            const makeHeaderBox = (x, y) => ({
+                left: x - bw / 2 - 3,
+                top: y - headerH / 2 - 2,
+                right: x + bw / 2 + 3,
+                bottom: y + headerH / 2 + 2
+            });
+
+            if (headerOverlaps(makeHeaderBox(cx, cy))) {
+                let resolved = false;
+                for (let tier = 1; tier <= 3; tier++) {
+                    const upCy = baseCy - tier * 21;
+                    if (upCy >= 12 && !headerOverlaps(makeHeaderBox(cx, upCy))) {
+                        cy = upCy;
+                        resolved = true;
+                        break;
+                    }
+                }
+                if (!resolved) {
+                    for (let tier = 1; tier <= 3; tier++) {
+                        const downCy = ry + headerH / 2 + 6 + (tier - 1) * 20;
+                        if (downCy + headerH / 2 < cssHeight - 10 && !headerOverlaps(makeHeaderBox(cx, downCy))) {
+                            cy = downCy;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            placedHeaders.push(makeHeaderBox(cx, cy));
+
+            if (cy < baseCy - 4) {
+                ctx.save();
+                ctx.strokeStyle = isActive ? COLOR_COBALT_BORDER : 'rgba(90, 101, 114, 0.42)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(snapHalf(anchorX), cy + headerH / 2);
+                ctx.lineTo(snapHalf(anchorX), ry - wallT);
+                ctx.stroke();
+                ctx.restore();
+            }
+
             this._drawBadge(
                 ctx,
-                rx + rw / 2,
-                Math.max(14, headerY),
+                cx,
+                cy,
                 tagLabel,
-                isActive ? COLOR_COBALT : '#FFFFFF',
+                isActive ? COLOR_COBALT : (isHallway ? COLOR_HALLWAY_FLOOR : '#FFFFFF'),
                 isActive ? '#FFFFFF' : COLOR_RULER_CALLOUT,
-                isActive ? '#0A355C' : '#BCC4CE',
-                10
+                isActive ? '#0A355C' : (isHallway ? 'rgba(90, 70, 52, 0.42)' : '#BCC4CE'),
+                headerFontSize
             );
         }
 
-        // Alignment guides while dragging rooms in House View
+        // Live drawing previews for space / wall / opening tools
+        if (!isExport && drawPreview) {
+            this._drawHouseDrawPreview(ctx, drawPreview, rooms, m, defaultWallT);
+        }
+
+        // Snap ring indicator in House draw tools
+        if (!isExport && snapIndicatorCm) {
+            const sp = this.houseCmToPx(snapIndicatorCm.x, snapIndicatorCm.y);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, 6, 0, Math.PI * 2);
+            ctx.strokeStyle = COLOR_COBALT;
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, 2.2, 0, Math.PI * 2);
+            ctx.fillStyle = COLOR_COBALT;
+            ctx.fill();
+            ctx.restore();
+        }
+
+        // Alignment guides while dragging/resizing/drawing in House View
         if (!isExport && guides.length > 0) {
             this._drawGuides(ctx, guides, m);
         }
 
-        // Subtle overall dimension footer on screen or export
+        // Subtle overall dimension footer on export
         const totalArea = rooms.reduce((sum, r) => sum + (r.room.width * r.room.height) / 10000, 0).toFixed(2);
         const footerText = exportFooter ||
             `כל הבית: ${formatCount(rooms.length, 'חדר', 'חדרים')} · ${ltrIsolate(`${totalArea}`)} מ"ר כולל · ${ltrIsolate(`${bounds.width}×${bounds.height}`)} ס"מ`;
@@ -2307,6 +2744,143 @@ export class RoomRenderer {
             ctx.restore();
         }
 
+        ctx.restore();
+    }
+
+    _drawHouseOpening(ctx, el, m, defaultWallT) {
+        const x1 = m.offsetX + el.x1 * m.scale;
+        const y1 = m.offsetY + el.y1 * m.scale;
+        const x2 = m.offsetX + el.x2 * m.scale;
+        const y2 = m.offsetY + el.y2 * m.scale;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 1) return;
+
+        const ux = dx / len;
+        const uy = dy / len;
+        const nx = -uy;
+        const ny = ux;
+        const channelW = Math.max(8, defaultWallT * 2 + 2);
+        const jambHalf = channelW / 2 + 1;
+
+        ctx.save();
+        // Carve clear open floor passage over the wall seam
+        ctx.strokeStyle = COLOR_HALLWAY_FLOOR;
+        ctx.lineWidth = channelW;
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        // Crisp architectural perpendicular jamb caps
+        ctx.strokeStyle = COLOR_WALL_SHELL;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1 - nx * jambHalf, y1 - ny * jambHalf);
+        ctx.lineTo(x1 + nx * jambHalf, y1 + ny * jambHalf);
+        ctx.moveTo(x2 - nx * jambHalf, y2 - ny * jambHalf);
+        ctx.lineTo(x2 + nx * jambHalf, y2 + ny * jambHalf);
+        ctx.stroke();
+
+        // Dashed threshold centerline
+        ctx.strokeStyle = 'rgba(43, 52, 62, 0.42)';
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    _drawHouseDrawPreview(ctx, preview, rooms, m, defaultWallT) {
+        const { type, p1, p2 } = preview;
+        if (!p1 || !p2) return;
+
+        if (type === 'space') {
+            const leftCm = Math.min(p1.x, p2.x);
+            const topCm = Math.min(p1.y, p2.y);
+            const wCm = Math.abs(p2.x - p1.x);
+            const hCm = Math.abs(p2.y - p1.y);
+            const valid = wCm >= 50 && hCm >= 50;
+            const px = m.offsetX + leftCm * m.scale;
+            const py = m.offsetY + topCm * m.scale;
+            const pw = wCm * m.scale;
+            const ph = hCm * m.scale;
+
+            ctx.save();
+            ctx.fillStyle = valid ? 'rgba(15, 76, 129, 0.12)' : 'rgba(184, 50, 39, 0.10)';
+            ctx.strokeStyle = valid ? COLOR_COBALT : COLOR_RED;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([6, 4]);
+            ctx.fillRect(px, py, pw, ph);
+            ctx.strokeRect(px, py, pw, ph);
+            ctx.setLineDash([]);
+
+            const info = inferSpaceKindAndName(wCm, hCm, rooms);
+            const area = ((wCm * hCm) / 10000).toFixed(1);
+            const label = valid
+                ? `${info.kind === 'hallway' ? 'מסדרון' : 'חדר'} · ${ltrIsolate(`${Math.round(wCm)}×${Math.round(hCm)}`)} ס"מ (${ltrIsolate(area)} מ"ר)`
+                : `קטן מדי — מינימום ${ltrIsolate('50×50')} ס"מ`;
+            this._drawBadge(
+                ctx,
+                Math.max(58, Math.min(m.cssWidth - 58, px + pw / 2)),
+                Math.max(16, Math.min(m.cssHeight - 16, py + ph / 2)),
+                label,
+                valid ? COLOR_COBALT : COLOR_RED,
+                '#FFFFFF',
+                valid ? '#0A355C' : COLOR_RED_DARK,
+                10
+            );
+            ctx.restore();
+            return;
+        }
+
+        const x1 = m.offsetX + p1.x * m.scale;
+        const y1 = m.offsetY + p1.y * m.scale;
+        const x2 = m.offsetX + p2.x * m.scale;
+        const y2 = m.offsetY + p2.y * m.scale;
+        const lenCm = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const valid = lenCm >= 20;
+
+        ctx.save();
+        if (type === 'opening') {
+            this._drawHouseOpening(ctx, { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }, m, defaultWallT);
+            ctx.strokeStyle = valid ? COLOR_COBALT : COLOR_RED;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+        } else {
+            ctx.strokeStyle = valid ? COLOR_WALL_SHELL : COLOR_RED;
+            ctx.lineWidth = Math.max(4, defaultWallT);
+            ctx.globalAlpha = 0.72;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+        }
+
+        for (const [ex, ey] of [[x1, y1], [x2, y2]]) {
+            ctx.beginPath();
+            ctx.arc(ex, ey, 4, 0, Math.PI * 2);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = valid ? COLOR_COBALT : COLOR_RED;
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+        }
+
+        const label = valid
+            ? `${type === 'opening' ? 'מעבר פתוח' : 'קיר חופשי'} · ${formatDistanceLabel(lenCm)}`
+            : `מינימום ${ltrIsolate('20')} ס"מ`;
+        const { bx, by } = this._offsetBadgePerpendicular(x1, y1, x2, y2, 18, m);
+        this._drawBadge(ctx, bx, by, label, valid ? COLOR_COBALT : COLOR_RED, '#FFFFFF', valid ? '#0A355C' : COLOR_RED_DARK, 10);
         ctx.restore();
     }
 
@@ -2363,7 +2937,8 @@ export class RoomRenderer {
 
     exportHousePng(state) {
         const rooms = state.rooms || [];
-        const bounds = getHouseBounds(rooms);
+        const houseElements = state.houseElements || [];
+        const bounds = getHouseBounds(rooms, houseElements);
         const exportScale = Math.max(0.4, Math.min(2, 1400 / Math.max(100, bounds.width, bounds.height)));
         const pad = 72;
         const housePxW = Math.round(bounds.width * exportScale);

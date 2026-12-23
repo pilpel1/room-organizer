@@ -243,6 +243,26 @@ describe('RoomStore', () => {
         assert.equal(store.commitFurnitureTransform(sofa.id, cutSnap, 'שבירת פינה').changed, true);
         assert.deepEqual(store.getById(sofa.id).cutout, { corner: 'bottom-right', width: 100, height: 80 });
 
+        // Explicit cutout update preserves stationary inner corner on single-edge resize and undoes cleanly
+        const edgeSnap = store.captureSnapshot();
+        store.resizeFurnitureTransient(sofa.id, {
+            x: 20,
+            y: 10,
+            width: 240,
+            height: 190,
+            cutout: { corner: 'bottom-right', width: 100, height: 80 }
+        });
+        assert.deepEqual(store.getById(sofa.id).cutout, { corner: 'bottom-right', width: 100, height: 80 });
+        assert.equal(store.commitFurnitureTransform(sofa.id, edgeSnap, 'שינוי צד').changed, true);
+        store.undo();
+        assert.equal(store.getById(sofa.id).y, 20);
+        assert.equal(store.getById(sofa.id).height, 180);
+        assert.deepEqual(store.getById(sofa.id).cutout, { corner: 'bottom-right', width: 100, height: 80 });
+        store.redo();
+        assert.equal(store.getById(sofa.id).y, 10);
+        assert.equal(store.getById(sofa.id).height, 190);
+        assert.deepEqual(store.getById(sofa.id).cutout, { corner: 'bottom-right', width: 100, height: 80 });
+
         // Fixed item blocks regular drag but allows allowFixed override
         store.toggleLock(sofa.id);
         store.moveFurnitureTransient(sofa.id, 80, 60);
@@ -376,5 +396,99 @@ describe('RoomStore', () => {
         assert.equal(validated.data.groups.length, 1);
         assert.deepEqual(validated.data.furniture[0].cutout, { corner: 'bottom-right', width: 120, height: 90 });
         assert.equal(validated.data.furniture[0].groupId, validated.data.groups[0].id);
+    });
+
+    it('supports hallway kind, room resize/rotate with furniture, houseElements CRUD, undo/redo, and v3 serialization', () => {
+        const store = new RoomStore();
+        const r1Id = store.state.activeRoomId;
+        store.addFurniture({ name: 'ספה', width: 160, height: 80, x: 40, y: 30, rotation: 0 });
+
+        // Hallway creation, meta update, and duplicate preserving kind
+        const hallRes = store.addRoom({ name: 'מסדרון', width: 120, height: 380, houseX: 400, houseY: 0, kind: 'hallway', switchTo: false });
+        assert.equal(hallRes.ok, true);
+        assert.equal(hallRes.room.kind, 'hallway');
+
+        const metaRes = store.updateRoomMeta(hallRes.room.id, { name: 'מסדרון ראשי', kind: 'hallway' });
+        assert.equal(metaRes.ok, true);
+        assert.equal(store.getRoomById(hallRes.room.id).name, 'מסדרון ראשי');
+
+        const dupRes = store.duplicateRoom(hallRes.room.id);
+        assert.equal(dupRes.ok, true);
+        assert.equal(dupRes.room.kind, 'hallway');
+
+        // Rotate furnished room 90° around center and verify furniture stays inside & rotates + undo/redo
+        store.setActiveRoom(r1Id);
+        const beforeRotRoom = { ...store.getRoomById(r1Id).room };
+        const rotRes = store.rotateRoom(r1Id, 90);
+        assert.equal(rotRes.ok, true);
+        assert.equal(rotRes.room.room.width, beforeRotRoom.height);
+        assert.equal(rotRes.room.room.height, beforeRotRoom.width);
+        assert.equal(rotRes.room.furniture[0].rotation, 90);
+        store.undo();
+        assert.equal(store.getRoomById(r1Id).room.width, 400);
+        assert.equal(store.getRoomById(r1Id).furniture[0].rotation, 0);
+
+        // Resize room transiently from left edge with baseFurniture, then commit & undo/redo
+        const rSnap = store.captureSnapshot();
+        const baseFurn = store.getRoomById(r1Id).furniture.map(f => ({ ...f }));
+        store.resizeRoomTransient(r1Id, {
+            houseX: -50,
+            houseY: 0,
+            width: 450,
+            height: 300,
+            furnitureShiftX: 50,
+            furnitureShiftY: 0,
+            baseFurniture: baseFurn
+        });
+        assert.equal(store.getRoomById(r1Id).room.width, 450);
+        assert.equal(store.getRoomById(r1Id).furniture[0].x, 90);
+        assert.equal(store.commitRoomTransform(r1Id, rSnap).changed, true);
+        store.undo();
+        assert.equal(store.getRoomById(r1Id).room.width, 400);
+        assert.equal(store.getRoomById(r1Id).furniture[0].x, 40);
+
+        // Freeform walls & openings CRUD + undo/redo
+        const badWall = store.addHouseElement({ kind: 'wall', x1: 0, y1: 0, x2: 10, y2: 0 });
+        assert.equal(badWall.ok, false);
+
+        const wallRes = store.addHouseElement({ kind: 'wall', x1: 0, y1: 300, x2: 200, y2: 300 });
+        assert.equal(wallRes.ok, true);
+        const openRes = store.addHouseElement({ kind: 'opening', x1: 400, y1: 80, x2: 400, y2: 180 });
+        assert.equal(openRes.ok, true);
+        assert.equal(store.state.houseElements.length, 2);
+
+        const elSnap = store.captureSnapshot();
+        store.updateHouseElementTransient(wallRes.element.id, { x2: 250 });
+        assert.equal(store.commitHouseElementTransform(wallRes.element.id, elSnap).changed, true);
+        assert.equal(store.getHouseElementById(wallRes.element.id).x2, 250);
+        store.undo();
+        assert.equal(store.getHouseElementById(wallRes.element.id).x2, 200);
+        store.redo();
+        assert.equal(store.getHouseElementById(wallRes.element.id).x2, 250);
+
+        // Serialization & validation round-trip preserves kind and houseElements
+        const serialized = store.getSerializableState();
+        assert.equal(serialized.houseElements.length, 2);
+        const validated = validateProjectPayload(serialized);
+        assert.equal(validated.ok, true);
+        assert.equal(validated.data.houseElements.length, 2);
+        assert.equal(validated.data.rooms.find(r => r.name === 'מסדרון ראשי').kind, 'hallway');
+
+        // Delete element + undo
+        store.deleteHouseElement(openRes.element.id);
+        assert.equal(store.state.houseElements.length, 1);
+        store.undo();
+        assert.equal(store.state.houseElements.length, 2);
+
+        // Legacy v3 payload without houseElements or kind validates cleanly with safe defaults
+        const legacy = {
+            version: 3,
+            activeRoomId: 'r_old',
+            rooms: [{ id: 'r_old', name: 'חדר ישן', room: { width: 400, height: 300 }, furniture: [] }]
+        };
+        const legacyValidated = validateProjectPayload(legacy);
+        assert.equal(legacyValidated.ok, true);
+        assert.equal(legacyValidated.data.rooms[0].kind, 'room');
+        assert.deepEqual(legacyValidated.data.houseElements, []);
     });
 });
