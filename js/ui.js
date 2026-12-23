@@ -1,9 +1,17 @@
 import { createIcon } from './icons.js';
-import { COLOR_SWATCHES, FURNITURE_PRESETS } from './constants.js';
+import { COLOR_SWATCHES, FURNITURE_PRESETS, ROOM_PRESETS } from './constants.js';
 import { formatCount, getEffectiveSize } from './geometry.js';
 
 const MAX_TOASTS = 3;
-const STARTER_PRESET_IDS = ['sofa', 'bed-double', 'desk'];
+const STARTER_PRESET_IDS = ['sofa', 'corner-sofa', 'bed-double'];
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const CORNER_OPTIONS = [
+    { id: 'top-left', label: 'שמאלית עליונה', path: 'M10 3h11v18H3V10h7z' },
+    { id: 'top-right', label: 'ימנית עליונה', path: 'M3 3h11v7h7v11H3z' },
+    { id: 'bottom-left', label: 'שמאלית תחתונה', path: 'M3 3h18v18H10v-7H3z' },
+    { id: 'bottom-right', label: 'ימנית תחתונה', path: 'M3 3h18v11h-7v7H3z' }
+];
 
 const FOCUSABLE_SELECTOR = [
     'button:not([disabled])',
@@ -236,19 +244,69 @@ export function setActiveSwatch(container, color) {
 }
 
 /**
- * Populates 1-click furniture and fixed fixture preset grids with vector icons and LTR dims.
+ * Builds a 2x2 LTR visual picker for choosing which corner of an L-shaped item is cut out.
  */
-export function buildPresetGrids(furnitureGrid, fixturesGrid, onAddPreset) {
-    const populate = (container, presets) => {
+export function buildCornerPicker(container, activeCorner, onSelect) {
+    if (!container) return;
+    container.textContent = '';
+
+    for (const opt of CORNER_OPTIONS) {
+        const isActive = opt.id === activeCorner;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'corner-btn' + (isActive ? ' active' : '');
+        btn.dataset.corner = opt.id;
+        btn.title = `שבירת פינה ${opt.label}`;
+        btn.setAttribute('aria-label', `פינה ${opt.label}`);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('width', '14');
+        svg.setAttribute('height', '14');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'currentColor');
+        svg.setAttribute('fill-opacity', '0.28');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', opt.path);
+        svg.appendChild(path);
+        btn.appendChild(svg);
+
+        btn.addEventListener('click', () => onSelect(opt.id));
+        container.appendChild(btn);
+    }
+}
+
+export function setActiveCorner(container, corner) {
+    if (!container) return;
+    for (const child of container.children) {
+        const match = child.dataset.corner === corner;
+        child.classList.toggle('active', match);
+        child.setAttribute('aria-pressed', match ? 'true' : 'false');
+    }
+}
+
+/**
+ * Populates 1-click & pointer-draggable furniture and fixed fixture preset grids.
+ */
+export function buildPresetGrids(furnitureGrid, fixturesGrid, callbacks) {
+    const onClickPreset = typeof callbacks === 'function' ? callbacks : callbacks?.onClickPreset;
+    const onPointerDownPreset = typeof callbacks === 'object' ? callbacks?.onPointerDownPreset : null;
+
+    const populate = (container, presets, isFixtureGroup) => {
         if (!container) return;
         container.textContent = '';
 
         for (const preset of presets) {
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'preset-tile';
+            btn.className = 'preset-tile' + (isFixtureGroup ? ' fixture' : '');
+            btn.draggable = false;
             btn.dataset.presetId = preset.id;
-            btn.title = `${preset.name} (${preset.width}×${preset.height} ס"מ)`;
+            btn.title = `${preset.name} (${preset.width}×${preset.height} ס"מ)${preset.isFixed ? ' · נעול כברירת מחדל' : ''}`;
 
             const iconWrap = document.createElement('span');
             iconWrap.className = 'preset-icon';
@@ -264,23 +322,183 @@ export function buildPresetGrids(furnitureGrid, fixturesGrid, onAddPreset) {
             dimsEl.textContent = `${preset.width}×${preset.height}`;
 
             btn.append(iconWrap, nameEl, dimsEl);
-            btn.addEventListener('click', () => onAddPreset(preset));
+
+            if (onPointerDownPreset) {
+                btn.addEventListener('pointerdown', (e) => {
+                    onPointerDownPreset(e, preset, btn);
+                });
+            }
+            btn.addEventListener('click', (e) => {
+                if (btn.dataset.suppressClick === '1') {
+                    delete btn.dataset.suppressClick;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+                onClickPreset?.(preset);
+            });
             container.appendChild(btn);
         }
     };
 
-    populate(furnitureGrid, FURNITURE_PRESETS.furniture);
-    populate(fixturesGrid, FURNITURE_PRESETS.fixtures);
+    populate(furnitureGrid, FURNITURE_PRESETS.furniture, false);
+    populate(fixturesGrid, FURNITURE_PRESETS.fixtures, true);
 }
 
 /**
- * Renders the sidebar layers list with accessible rows, keyboard actions,
- * touch-friendly reorder buttons, and accurate top/bottom half drag-and-drop.
+ * Renders quick room template buttons for the House View sidebar.
+ */
+export function buildRoomPresetsGrid(container, onSelectPreset) {
+    if (!container) return;
+    container.textContent = '';
+
+    for (const preset of ROOM_PRESETS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'room-preset-tile';
+
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = preset.name;
+        const dimsEl = document.createElement('small');
+        dimsEl.textContent = `${preset.width}×${preset.height}`;
+
+        btn.append(nameEl, dimsEl);
+        btn.addEventListener('click', () => onSelectPreset(preset));
+        container.appendChild(btn);
+    }
+}
+
+/**
+ * Renders the topbar room switcher popover list.
+ */
+export function renderRoomSwitcherList(container, state, handlers) {
+    if (!container) return;
+    container.textContent = '';
+    const rooms = state.rooms || [];
+
+    for (const entry of rooms) {
+        const isActive = entry.id === state.activeRoomId;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'room-switcher-item' + (isActive ? ' active' : '');
+        btn.setAttribute('role', 'menuitem');
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = entry.name;
+
+        const dimsSpan = document.createElement('bdi');
+        dimsSpan.className = 'room-switcher-dims ltr-num';
+        dimsSpan.textContent = `${entry.room.width}×${entry.room.height}`;
+
+        btn.append(nameSpan, dimsSpan);
+        btn.addEventListener('click', () => handlers.onSelectRoom?.(entry.id));
+        container.appendChild(btn);
+    }
+}
+
+/**
+ * Renders the House Overview sidebar rooms list with rename/duplicate/delete actions.
+ */
+export function renderHouseRoomsList(container, state, handlers) {
+    if (!container) return;
+    container.textContent = '';
+    const rooms = state.rooms || [];
+
+    for (const entry of rooms) {
+        const isActive = entry.id === state.activeRoomId;
+        const card = document.createElement('div');
+        card.className = 'room-card' + (isActive ? ' active' : '');
+        card.setAttribute('role', 'listitem');
+        card.tabIndex = 0;
+
+        const meta = document.createElement('div');
+        meta.className = 'room-card-meta';
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'room-card-name';
+        nameEl.textContent = entry.name;
+
+        const areaSqm = ((entry.room.width * entry.room.height) / 10000).toFixed(1);
+        const infoEl = document.createElement('div');
+        infoEl.className = 'room-card-info';
+        const dimsBdi = document.createElement('bdi');
+        dimsBdi.className = 'ltr-num';
+        dimsBdi.textContent = `${entry.room.width}×${entry.room.height}`;
+        infoEl.append(
+            dimsBdi,
+            document.createTextNode(` ס"מ · ${areaSqm} מ"ר · ${formatCount((entry.furniture || []).length, 'רהיט', 'רהיטים')}`)
+        );
+        meta.append(nameEl, infoEl);
+
+        const actions = document.createElement('div');
+        actions.className = 'room-card-actions';
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'item-icon-btn';
+        renameBtn.title = 'שנה שם חדר';
+        renameBtn.setAttribute('aria-label', `שנה שם לחדר ${entry.name}`);
+        renameBtn.appendChild(createIcon('edit', 13));
+        renameBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onRenameRoom?.(entry.id);
+        });
+
+        const dupBtn = document.createElement('button');
+        dupBtn.type = 'button';
+        dupBtn.className = 'item-icon-btn';
+        dupBtn.title = 'שכפל חדר';
+        dupBtn.setAttribute('aria-label', `שכפל חדר ${entry.name}`);
+        dupBtn.appendChild(createIcon('copy', 13));
+        dupBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onDuplicateRoom?.(entry.id);
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'item-icon-btn danger';
+        delBtn.title = rooms.length <= 1 ? 'לא ניתן למחוק חדר יחיד' : 'מחק חדר';
+        delBtn.setAttribute('aria-label', `מחק חדר ${entry.name}`);
+        delBtn.disabled = rooms.length <= 1;
+        delBtn.appendChild(createIcon('trash', 13));
+        delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onDeleteRoom?.(entry.id);
+        });
+
+        actions.append(renameBtn, dupBtn, delBtn);
+        card.append(meta, actions);
+
+        card.addEventListener('click', () => handlers.onSelectRoom?.(entry.id));
+        card.addEventListener('dblclick', () => handlers.onOpenRoom?.(entry.id));
+        card.addEventListener('keydown', (e) => {
+            if (e.target !== card) return;
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                handlers.onOpenRoom?.(entry.id);
+            }
+        });
+        container.appendChild(card);
+    }
+}
+
+/**
+ * Renders the sidebar layers list with collapsible group containers, multi-selection,
+ * keyboard actions, and drag-and-drop reordering / grouping.
  */
 export function renderFurnitureList(listEl, state, handlers) {
     if (!listEl) return;
     listEl.textContent = '';
     const items = state.furniture || [];
+    const groups = state.groups || [];
+    const groupMap = new Map(groups.map(g => [g.id, g]));
+    const selectedIds = new Set(
+        Array.isArray(state.selectedIds) && state.selectedIds.length > 0
+            ? state.selectedIds
+            : (state.selectedId ? [state.selectedId] : [])
+    );
+    const selectedGroupId = state.selectedGroupId || null;
 
     if (items.length === 0) {
         const empty = document.createElement('div');
@@ -295,7 +513,7 @@ export function renderFurnitureList(listEl, state, handlers) {
         title.textContent = 'החדר ריק כרגע';
 
         const desc = document.createElement('p');
-        desc.textContent = 'בחר תבנית להתחלה מהירה או ייבא רשימת רהיטים.';
+        desc.textContent = 'בחר או גרור תבנית להתחלה מהירה, או ייבא רשימת רהיטים.';
 
         const starterActions = document.createElement('div');
         starterActions.className = 'empty-state-actions';
@@ -331,22 +549,40 @@ export function renderFurnitureList(listEl, state, handlers) {
 
     // Topmost layer rendered first (reversed from canvas draw order)
     const displayList = [...items].reverse();
-    let dragFromUiIndex = null;
+    let draggedItemId = null;
 
     const clearDragIndicators = () => {
-        for (const el of listEl.children) {
-            el.classList.remove('dragging-row', 'drag-over-top', 'drag-over-bottom');
-        }
+        listEl.querySelectorAll('.dragging-row, .drag-over-top, .drag-over-bottom, .drag-over-group')
+            .forEach(el => el.classList.remove('dragging-row', 'drag-over-top', 'drag-over-bottom', 'drag-over-group'));
     };
 
-    displayList.forEach((item, uiIndex) => {
-        const isSelected = state.selectedId === item.id;
+    // Allow dropping a grouped item on empty root list space to remove it from its group
+    listEl.ondragover = (e) => {
+        if (!draggedItemId) return;
+        if (e.target === listEl) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+        }
+    };
+    listEl.ondrop = (e) => {
+        if (!draggedItemId || e.target !== listEl) return;
+        e.preventDefault();
+        const id = draggedItemId;
+        draggedItemId = null;
+        clearDragIndicators();
+        handlers.onRemoveFromGroup?.(id);
+    };
+
+    const buildItemRow = (item, uiIndex, inGroup = false) => {
+        const isSingleSelected = !selectedGroupId && selectedIds.size === 1 && selectedIds.has(item.id);
+        const isMultiSelected = selectedIds.size > 1 && selectedIds.has(item.id);
         const row = document.createElement('div');
         row.className = 'furniture-item'
-            + (isSelected ? ' selected' : '')
+            + (isSingleSelected ? ' selected' : '')
+            + (isMultiSelected ? ' multi-selected' : '')
             + (item.isFixed ? ' fixed' : '');
         row.setAttribute('role', 'listitem');
-        row.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+        row.setAttribute('aria-selected', selectedIds.has(item.id) ? 'true' : 'false');
         row.tabIndex = 0;
         row.draggable = true;
         row.dataset.id = item.id;
@@ -355,7 +591,7 @@ export function renderFurnitureList(listEl, state, handlers) {
         const handle = document.createElement('span');
         handle.className = 'drag-handle';
         handle.setAttribute('aria-hidden', 'true');
-        handle.title = 'גרור לשינוי סדר השכבות';
+        handle.title = inGroup ? 'גרור לשינוי סדר או להוצאה מקבוצה' : 'גרור לשינוי שכבה או שיוך לקבוצה';
         handle.appendChild(createIcon('grip', 14));
 
         const swatch = document.createElement('span');
@@ -377,6 +613,9 @@ export function renderFurnitureList(listEl, state, handlers) {
         dimsBdi.className = 'ltr-num';
         dimsBdi.textContent = `${eff.width}×${eff.height}`;
         dimsEl.append(dimsBdi, document.createTextNode(' ס"מ'));
+        if (item.cutout) {
+            dimsEl.appendChild(document.createTextNode(' · L'));
+        }
         if (item.rotation) {
             dimsEl.appendChild(document.createTextNode(' · '));
             const rotBdi = document.createElement('bdi');
@@ -390,29 +629,32 @@ export function renderFurnitureList(listEl, state, handlers) {
         const actions = document.createElement('div');
         actions.className = 'item-actions';
 
-        const upBtn = document.createElement('button');
-        upBtn.type = 'button';
-        upBtn.className = 'item-icon-btn item-reorder-btn';
-        upBtn.title = 'העלה שכבה';
-        upBtn.setAttribute('aria-label', `העלה שכבה עבור ${item.name}`);
-        upBtn.disabled = uiIndex === 0;
-        upBtn.appendChild(createIcon('chevronUp', 14));
-        upBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (uiIndex > 0) handlers.onReorder?.(uiIndex, uiIndex - 1);
-        });
+        if (!inGroup) {
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.className = 'item-icon-btn item-reorder-btn';
+            upBtn.title = 'העלה שכבה';
+            upBtn.setAttribute('aria-label', `העלה שכבה עבור ${item.name}`);
+            upBtn.disabled = uiIndex === 0;
+            upBtn.appendChild(createIcon('chevronUp', 14));
+            upBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (uiIndex > 0) handlers.onReorder?.(uiIndex, uiIndex - 1);
+            });
 
-        const downBtn = document.createElement('button');
-        downBtn.type = 'button';
-        downBtn.className = 'item-icon-btn item-reorder-btn';
-        downBtn.title = 'הורד שכבה';
-        downBtn.setAttribute('aria-label', `הורד שכבה עבור ${item.name}`);
-        downBtn.disabled = uiIndex === displayList.length - 1;
-        downBtn.appendChild(createIcon('chevronDown', 14));
-        downBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (uiIndex < displayList.length - 1) handlers.onReorder?.(uiIndex, uiIndex + 1);
-        });
+            const downBtn = document.createElement('button');
+            downBtn.type = 'button';
+            downBtn.className = 'item-icon-btn item-reorder-btn';
+            downBtn.title = 'הורד שכבה';
+            downBtn.setAttribute('aria-label', `הורד שכבה עבור ${item.name}`);
+            downBtn.disabled = uiIndex === displayList.length - 1;
+            downBtn.appendChild(createIcon('chevronDown', 14));
+            downBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (uiIndex < displayList.length - 1) handlers.onReorder?.(uiIndex, uiIndex + 1);
+            });
+            actions.append(upBtn, downBtn);
+        }
 
         const lockBtn = document.createElement('button');
         lockBtn.type = 'button';
@@ -437,10 +679,16 @@ export function renderFurnitureList(listEl, state, handlers) {
             handlers.onDelete?.(item.id);
         });
 
-        actions.append(upBtn, downBtn, lockBtn, delBtn);
+        actions.append(lockBtn, delBtn);
         row.append(handle, swatch, meta, actions);
 
-        row.addEventListener('click', () => handlers.onSelect?.(item.id));
+        row.addEventListener('click', (e) => {
+            if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                handlers.onToggleSelect?.(item.id);
+            } else {
+                handlers.onSelect?.(item.id);
+            }
+        });
         row.addEventListener('dblclick', () => handlers.onEdit?.(item.id));
         row.addEventListener('keydown', (e) => {
             if (e.target !== row) return;
@@ -458,15 +706,17 @@ export function renderFurnitureList(listEl, state, handlers) {
         });
 
         row.addEventListener('dragstart', (e) => {
-            dragFromUiIndex = uiIndex;
+            e.stopPropagation();
+            draggedItemId = item.id;
             row.classList.add('dragging-row');
             e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', String(uiIndex));
+            e.dataTransfer.setData('text/plain', item.id);
         });
 
         row.addEventListener('dragover', (e) => {
-            if (dragFromUiIndex === null || dragFromUiIndex === uiIndex) return;
+            if (!draggedItemId || draggedItemId === item.id) return;
             e.preventDefault();
+            e.stopPropagation();
             e.dataTransfer.dropEffect = 'move';
             const rect = row.getBoundingClientRect();
             const isTopHalf = e.clientY < rect.top + rect.height / 2;
@@ -479,41 +729,214 @@ export function renderFurnitureList(listEl, state, handlers) {
         });
 
         row.addEventListener('drop', (e) => {
+            if (!draggedItemId || draggedItemId === item.id) return;
             e.preventDefault();
-            const fromIdx = dragFromUiIndex;
-            dragFromUiIndex = null;
+            e.stopPropagation();
+            const fromId = draggedItemId;
+            draggedItemId = null;
             clearDragIndicators();
-            if (fromIdx === null || fromIdx === uiIndex) return;
 
             const rect = row.getBoundingClientRect();
             const isTopHalf = e.clientY < rect.top + rect.height / 2;
-            const insertPos = isTopHalf ? uiIndex : uiIndex + 1;
-            const toUiIndex = fromIdx < insertPos ? insertPos - 1 : insertPos;
-            if (toUiIndex !== fromIdx) {
-                handlers.onReorder?.(fromIdx, toUiIndex);
+            if (handlers.onReorderByIds) {
+                handlers.onReorderByIds(fromId, item.id, isTopHalf);
+            } else {
+                const fromUi = displayList.findIndex(x => x.id === fromId);
+                if (fromUi !== -1) {
+                    const insertPos = isTopHalf ? uiIndex : uiIndex + 1;
+                    const toUi = fromUi < insertPos ? insertPos - 1 : insertPos;
+                    if (toUi !== fromUi) handlers.onReorder?.(fromUi, toUi);
+                }
             }
         });
 
         row.addEventListener('dragend', () => {
-            dragFromUiIndex = null;
+            draggedItemId = null;
             clearDragIndicators();
         });
 
-        listEl.appendChild(row);
-    });
+        return row;
+    };
+
+    // Group contiguous display entries by groupId
+    const renderedGroups = new Set();
+    let i = 0;
+    while (i < displayList.length) {
+        const item = displayList[i];
+        const grp = item.groupId ? groupMap.get(item.groupId) : null;
+
+        if (!grp) {
+            listEl.appendChild(buildItemRow(item, i, false));
+            i += 1;
+            continue;
+        }
+
+        if (renderedGroups.has(grp.id)) {
+            listEl.appendChild(buildItemRow(item, i, true));
+            i += 1;
+            continue;
+        }
+        renderedGroups.add(grp.id);
+
+        const groupEntries = [];
+        let j = i;
+        while (j < displayList.length && displayList[j].groupId === grp.id) {
+            groupEntries.push({ item: displayList[j], uiIndex: j });
+            j += 1;
+        }
+        const allMembersLocked = grp.isLocked || groupEntries.every(en => en.item.isFixed);
+        const isGroupSelected = selectedGroupId === grp.id;
+
+        const container = document.createElement('div');
+        container.className = 'layer-group' + (isGroupSelected ? ' selected' : '');
+        container.dataset.groupId = grp.id;
+
+        const header = document.createElement('div');
+        header.className = 'layer-group-header'
+            + (isGroupSelected ? ' selected' : '')
+            + (allMembersLocked ? ' locked' : '');
+        header.dataset.groupId = grp.id;
+
+        const collapseBtn = document.createElement('button');
+        collapseBtn.type = 'button';
+        collapseBtn.className = 'group-collapse-btn';
+        collapseBtn.title = grp.collapsed ? 'הרחב קבוצה' : 'כווץ קבוצה';
+        collapseBtn.setAttribute('aria-label', grp.collapsed ? `הרחב קבוצה ${grp.name}` : `כווץ קבוצה ${grp.name}`);
+        collapseBtn.setAttribute('aria-expanded', grp.collapsed ? 'false' : 'true');
+        collapseBtn.appendChild(createIcon(grp.collapsed ? 'chevronLeft' : 'chevronDown', 13));
+        collapseBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onToggleGroupCollapse?.(grp.id);
+        });
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'group-folder-icon';
+        iconWrap.setAttribute('aria-hidden', 'true');
+        iconWrap.appendChild(createIcon('group', 14));
+
+        const gMeta = document.createElement('div');
+        gMeta.className = 'group-meta';
+        const gName = document.createElement('span');
+        gName.className = 'group-name';
+        gName.textContent = grp.name;
+        const gCount = document.createElement('span');
+        gCount.className = 'group-count';
+        gCount.textContent = `(${groupEntries.length})`;
+        gMeta.append(gName, gCount);
+
+        const gActions = document.createElement('div');
+        gActions.className = 'item-actions';
+
+        const gLockBtn = document.createElement('button');
+        gLockBtn.type = 'button';
+        gLockBtn.className = 'item-icon-btn' + (allMembersLocked ? ' locked-active' : '');
+        gLockBtn.title = allMembersLocked ? 'בטל נעילת קבוצה' : 'נעל קבוצה';
+        gLockBtn.setAttribute('aria-label', allMembersLocked ? `בטל נעילת קבוצה ${grp.name}` : `נעל קבוצה ${grp.name}`);
+        gLockBtn.appendChild(createIcon(allMembersLocked ? 'lock' : 'unlock', 13));
+        gLockBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onToggleGroupLock?.(grp.id);
+        });
+
+        const gUngroupBtn = document.createElement('button');
+        gUngroupBtn.type = 'button';
+        gUngroupBtn.className = 'item-icon-btn';
+        gUngroupBtn.title = 'פרק קבוצה';
+        gUngroupBtn.setAttribute('aria-label', `פרק קבוצה ${grp.name}`);
+        gUngroupBtn.appendChild(createIcon('ungroup', 13));
+        gUngroupBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onUngroup?.(grp.id);
+        });
+
+        const gDelBtn = document.createElement('button');
+        gDelBtn.type = 'button';
+        gDelBtn.className = 'item-icon-btn danger';
+        gDelBtn.title = 'מחק קבוצה';
+        gDelBtn.setAttribute('aria-label', `מחק קבוצה ${grp.name}`);
+        gDelBtn.appendChild(createIcon('trash', 13));
+        gDelBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handlers.onDeleteGroup?.(grp.id);
+        });
+
+        gActions.append(gLockBtn, gUngroupBtn, gDelBtn);
+        header.append(collapseBtn, iconWrap, gMeta, gActions);
+        header.addEventListener('click', () => handlers.onSelectGroup?.(grp.id));
+
+        // Drop an item onto group header to add it into this group
+        header.addEventListener('dragover', (e) => {
+            if (!draggedItemId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'move';
+            container.classList.add('drag-over-group');
+        });
+        header.addEventListener('dragleave', () => {
+            container.classList.remove('drag-over-group');
+        });
+        header.addEventListener('drop', (e) => {
+            if (!draggedItemId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const fromId = draggedItemId;
+            draggedItemId = null;
+            clearDragIndicators();
+            handlers.onAddToGroup?.(fromId, grp.id);
+        });
+
+        container.appendChild(header);
+
+        if (!grp.collapsed) {
+            const childrenWrap = document.createElement('div');
+            childrenWrap.className = 'layer-group-children';
+            for (const entry of groupEntries) {
+                childrenWrap.appendChild(buildItemRow(entry.item, entry.uiIndex, true));
+            }
+            container.appendChild(childrenWrap);
+        }
+
+        listEl.appendChild(container);
+        i = j;
+    }
 }
 
 /**
- * Updates row selection highlight in-place without rebuilding DOM (preserves dblclick).
+ * Updates row & group selection highlight in-place without rebuilding DOM (preserves dblclick).
  */
-export function syncFurnitureListSelection(listEl, selectedId) {
+export function syncFurnitureListSelection(listEl, stateOrSelectedId) {
     if (!listEl) return;
+    let selectedIds;
+    let selectedGroupId = null;
+    if (typeof stateOrSelectedId === 'string' || stateOrSelectedId === null) {
+        selectedIds = new Set(stateOrSelectedId ? [stateOrSelectedId] : []);
+    } else {
+        selectedGroupId = stateOrSelectedId?.selectedGroupId || null;
+        selectedIds = new Set(
+            Array.isArray(stateOrSelectedId?.selectedIds)
+                ? stateOrSelectedId.selectedIds
+                : (stateOrSelectedId?.selectedId ? [stateOrSelectedId.selectedId] : [])
+        );
+    }
+
+    const groupEls = listEl.querySelectorAll('.layer-group');
+    for (const gel of groupEls) {
+        const isSel = Boolean(selectedGroupId) && gel.dataset.groupId === selectedGroupId;
+        gel.classList.toggle('selected', isSel);
+        const hdr = gel.querySelector('.layer-group-header');
+        if (hdr) hdr.classList.toggle('selected', isSel);
+    }
+
     const rows = listEl.querySelectorAll('.furniture-item');
     for (const row of rows) {
-        const isSelected = Boolean(selectedId) && row.dataset.id === selectedId;
-        row.classList.toggle('selected', isSelected);
-        row.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        if (isSelected && typeof row.scrollIntoView === 'function') {
+        const id = row.dataset.id;
+        const isInSet = selectedIds.has(id);
+        const isSingle = !selectedGroupId && selectedIds.size === 1 && isInSet;
+        const isMulti = selectedIds.size > 1 && isInSet;
+        row.classList.toggle('selected', isSingle);
+        row.classList.toggle('multi-selected', isMulti);
+        row.setAttribute('aria-selected', isInSet ? 'true' : 'false');
+        if (isSingle && typeof row.scrollIntoView === 'function') {
             row.scrollIntoView({ block: 'nearest' });
         }
     }
@@ -559,6 +982,9 @@ export function renderBulkPreview(tbody, summaryEl, confirmBtn, parsedResult) {
             bdi.className = 'ltr-num';
             bdi.textContent = `${row.item.width}×${row.item.height}`;
             tdDims.append(bdi, document.createTextNode(' ס"מ'));
+            if (row.item.cutout) {
+                tdDims.appendChild(document.createTextNode(' (L)'));
+            }
         } else {
             tdDims.textContent = '—';
         }

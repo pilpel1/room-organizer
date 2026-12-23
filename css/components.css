@@ -1664,3 +1664,580 @@
     text-align: left;
 }
 
+/* =========================================
+ * v3.0: L-Shape Cutouts, Multi-Room / House,
+ * Drag-and-Drop Placement & Layer Groups
+ * ========================================= */
+
+/* Cutout / Shape controls */
+.cutout-section {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: var(--space-2);
+    margin-bottom: var(--space-2);
+}
+
+.cutout-picker-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.corner-picker-grid {
+    direction: ltr;
+    display: grid;
+    grid-template-columns: repeat(2, 28px);
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.corner-btn {
+    width: 28px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    display: grid;
+    place-items: center;
+    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.corner-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.corner-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-inverse);
+}
+
+.cutout-dims {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.cutout-dims .field {
+    margin-bottom: 0;
+}
+
+.shape-toggle {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    padding: 2px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.shape-toggle-btn {
+    height: 24px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.shape-toggle-btn:hover:not(:disabled):not(.active) {
+    background: var(--hover-tint);
+    color: var(--text-primary);
+}
+
+.shape-toggle-btn.active {
+    background: var(--bg-surface);
+    color: var(--accent);
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+}
+
+/* Preset drag hint & floating drag ghost */
+.preset-drag-hint {
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.35;
+    margin-top: 2px;
+}
+
+.preset-tile {
+    touch-action: none;
+}
+
+.preset-drag-ghost {
+    position: fixed;
+    z-index: 2000;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: var(--bg-surface);
+    border: 1.5px solid var(--accent);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-md);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    transform: translate(-50%, -120%);
+    white-space: nowrap;
+}
+
+.preset-drag-ghost svg {
+    color: var(--accent);
+}
+
+/* Blueprint Cobalt click-to-place banner */
+.placement-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 5px 10px 5px 6px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-md);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+/* Zoom HUD House View toggle */
+.zoom-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--border);
+    margin: 0 2px;
+    flex-shrink: 0;
+}
+
+.zoom-house-btn {
+    padding: 0 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    direction: rtl;
+}
+
+.zoom-house-btn.active {
+    background: var(--accent);
+    color: var(--text-inverse);
+}
+
+.zoom-house-btn.active:hover:not(:disabled) {
+    background: var(--accent-hover);
+    color: var(--text-inverse);
+}
+
+/* Layer Group containers */
+.layer-group {
+    border: 1px solid var(--group-border);
+    border-radius: var(--radius-sm);
+    background: var(--group-surface);
+    flex-shrink: 0;
+    overflow: hidden;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.layer-group.drag-over-group {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.layer-group.selected {
+    border-color: var(--accent);
+}
+
+.layer-group-header {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 6px;
+    background: var(--group-header-bg);
+    cursor: pointer;
+    user-select: none;
+    transition: background var(--transition-fast);
+}
+
+.layer-group-header:hover {
+    background: var(--bg-hover);
+}
+
+.layer-group-header.selected {
+    background: var(--accent-soft);
+}
+
+.layer-group-header.locked {
+    background: var(--fixed-surface);
+}
+
+.layer-group-header.locked.selected {
+    background: var(--accent-soft);
+}
+
+.group-collapse-btn {
+    width: 20px;
+    height: 20px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    border-radius: var(--radius-xs);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    padding: 0;
+}
+
+.group-collapse-btn:hover {
+    background: var(--hover-tint);
+    color: var(--text-primary);
+}
+
+.group-folder-icon {
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+}
+
+.layer-group-header.locked .group-folder-icon {
+    color: var(--fixed-ink);
+}
+
+.group-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+}
+
+.group-name {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.group-count {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+}
+
+.layer-group-children {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px 10px 4px 4px;
+    border-top: 1px solid var(--group-border);
+    border-right: 2px solid var(--group-accent-line);
+    margin-right: 4px;
+}
+
+.layer-group-children .furniture-item {
+    padding: 5px 6px;
+}
+
+.furniture-item.multi-selected {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+}
+
+.item-group-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--group-surface);
+    border: 1px solid var(--group-border);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+}
+
+.item-group-pill-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.layers-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.multi-summary-box {
+    padding: var(--space-2) 10px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+/* Room switcher & House overview sidebar */
+.room-switcher-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.room-switcher-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 6px 8px;
+    border-radius: var(--radius-xs);
+    color: var(--text-primary);
+    text-align: right;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.room-switcher-item:hover {
+    background: var(--bg-subtle);
+}
+
+.room-switcher-item.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.room-switcher-dims {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+
+.room-preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+    margin-bottom: var(--space-2);
+}
+
+.room-preset-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 4px;
+    min-height: 46px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    text-align: center;
+    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.room-preset-tile:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.room-preset-tile strong {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.15;
+}
+
+.room-preset-tile small {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    direction: ltr;
+    unicode-bidi: isolate;
+    color: var(--text-muted);
+}
+
+.house-sidebar-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.house-sidebar-top {
+    flex: 0 0 auto;
+    padding: 10px var(--space-3);
+    border-bottom: 1px solid var(--border);
+}
+
+.house-rooms-section {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-3);
+    overflow: hidden;
+}
+
+.house-rooms-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-left: 2px;
+}
+
+.room-card {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    cursor: pointer;
+    transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.room-card:hover {
+    background: var(--bg-subtle);
+    border-color: var(--border-strong);
+}
+
+.room-card.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+.room-card-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.room-card-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.room-card-info {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.room-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.house-view-banner-btn {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+
+.house-view-banner-btn:hover:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-inverse);
+}
+
+.topbar-room-name {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.room-modal-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: var(--space-3);
+}
+
+.room-modal-chip {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.room-modal-chip:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* Hide room-view sidebar sections when in whole-house overview */
+.sidebar.house-mode .sidebar-top,
+.sidebar.house-mode .layers-section {
+    display: none;
+}
+
+.sidebar:not(.house-mode) .house-sidebar-panel {
+    display: none;
+}
+
+/* Responsive tweaks for new topbar/banner elements */
+@media (max-width: 900px) {
+    .placement-banner {
+        max-width: calc(100% - 20px);
+    }
+
+    .topbar-room-name {
+        max-width: 72px;
+    }
+}
+
+@media (max-width: 480px) {
+    .topbar-room-name {
+        max-width: 56px;
+    }
+
+    .zoom-house-btn span:not([data-icon]) {
+        display: none;
+    }
+}
+
+

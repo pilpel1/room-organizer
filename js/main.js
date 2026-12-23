@@ -1,18 +1,28 @@
 import { parseBulkInput } from './bulk-import.js';
-import { COLOR_PALETTE } from './constants.js';
+import { COLOR_PALETTE, ROOM_PRESETS } from './constants.js';
 import {
     clamp,
     computeFurnitureDistance,
+    computeGroupSnappedDelta,
     computePixelSnapThreshold,
     computePlacementPositions,
     computePointDistance,
+    computeResizedCutout,
     computeResizedItem,
     computeSnappedPosition,
+    computeSnappedRoomPosition,
+    effectiveCutoutToLocal,
     findFurnitureAtPoint,
+    fitsInRoom,
     formatCount,
     formatDistanceLabel,
+    getEffectiveCutout,
     getEffectiveSize,
+    getMultiBounds,
+    itemIntersectsRect,
     ltrIsolate,
+    normalizeCutout,
+    normalizeRotation,
     round1,
     snapRulerPoint
 } from './geometry.js';
@@ -27,7 +37,9 @@ import {
 } from './storage.js';
 import {
     buildColorSwatches,
+    buildCornerPicker,
     buildPresetGrids,
+    buildRoomPresetsGrid,
     closeModal,
     hydrateStaticIcons,
     isAnyModalOpen,
@@ -36,7 +48,10 @@ import {
     positionPopover,
     renderBulkPreview,
     renderFurnitureList,
+    renderHouseRoomsList,
+    renderRoomSwitcherList,
     resolvePendingConfirm,
+    setActiveCorner,
     setActiveSwatch,
     showConfirmDialog,
     showToast,
@@ -56,6 +71,15 @@ const canvasStage = document.getElementById('canvasStage');
 const renderer = new RoomRenderer(canvas);
 
 const autosaveIndicator = document.getElementById('autosaveIndicator');
+const roomSwitcherTrigger = document.getElementById('roomSwitcherTrigger');
+const activeRoomNameLabel = document.getElementById('activeRoomNameLabel');
+const roomSwitcherPopover = document.getElementById('roomSwitcherPopover');
+const roomSwitcherCount = document.getElementById('roomSwitcherCount');
+const roomSwitcherList = document.getElementById('roomSwitcherList');
+const switcherHouseViewBtn = document.getElementById('switcherHouseViewBtn');
+const switcherAddRoomBtn = document.getElementById('switcherAddRoomBtn');
+
+const roomSizeAnchor = document.getElementById('roomSizeAnchor');
 const roomSizeTrigger = document.getElementById('roomSizeTrigger');
 const roomSizeLabel = document.getElementById('roomSizeLabel');
 const roomSizePopover = document.getElementById('roomSizePopover');
@@ -64,6 +88,9 @@ const roomHeightInput = document.getElementById('roomHeight');
 const roomAreaLabel = document.getElementById('roomAreaLabel');
 const updateRoomBtn = document.getElementById('updateRoomBtn');
 
+const backToRoomBtn = document.getElementById('backToRoomBtn');
+const modeToolGroup = document.getElementById('modeToolGroup');
+const snapToolGroup = document.getElementById('snapToolGroup');
 const modeSelectBtn = document.getElementById('modeSelectBtn');
 const modeMeasureBtn = document.getElementById('modeMeasureBtn');
 const undoBtn = document.getElementById('undoBtn');
@@ -72,6 +99,7 @@ const snapToggleBtn = document.getElementById('snapToggleBtn');
 const gridSnapSelect = document.getElementById('gridSnapSelect');
 const wallDistToggleBtn = document.getElementById('wallDistToggleBtn');
 
+const refMenuAnchor = document.getElementById('refMenuAnchor');
 const refMenuBtn = document.getElementById('refMenuBtn');
 const refPopover = document.getElementById('refPopover');
 const refActiveDot = document.getElementById('refActiveDot');
@@ -98,7 +126,14 @@ const sidebarBackdrop = document.getElementById('sidebarBackdrop');
 const imageUploadInput = document.getElementById('imageUploadInput');
 const jsonImportInput = document.getElementById('jsonImportInput');
 
-// Sidebar Add / Presets / Inspector
+// House Sidebar
+const houseTotalAreaMeta = document.getElementById('houseTotalAreaMeta');
+const roomPresetsGrid = document.getElementById('roomPresetsGrid');
+const houseAddCustomRoomBtn = document.getElementById('houseAddCustomRoomBtn');
+const houseRoomsCount = document.getElementById('houseRoomsCount');
+const houseRoomsList = document.getElementById('houseRoomsList');
+
+// Sidebar Add / Presets / Inspectors
 const addPanel = document.getElementById('addPanel');
 const tabPresetsBtn = document.getElementById('tabPresetsBtn');
 const tabCustomBtn = document.getElementById('tabCustomBtn');
@@ -111,18 +146,36 @@ const addFurnitureForm = document.getElementById('addFurnitureForm');
 const furnitureNameInput = document.getElementById('furnitureName');
 const furnitureWidthInput = document.getElementById('furnitureWidth');
 const furnitureHeightInput = document.getElementById('furnitureHeight');
+const addShapeRectBtn = document.getElementById('addShapeRectBtn');
+const addShapeLBtn = document.getElementById('addShapeLBtn');
+const addCutoutFields = document.getElementById('addCutoutFields');
+const addCutoutCorners = document.getElementById('addCutoutCorners');
+const addCutoutWInput = document.getElementById('addCutoutW');
+const addCutoutHInput = document.getElementById('addCutoutH');
 const colorSwatchesEl = document.getElementById('colorSwatches');
 const furnitureColorInput = document.getElementById('furnitureColor');
+const addIsFixedInput = document.getElementById('addIsFixed');
 const addFormError = document.getElementById('addFormError');
 
+// Single Item Inspector
 const inspectorPanel = document.getElementById('inspectorPanel');
 const inspectorCloseBtn = document.getElementById('inspectorCloseBtn');
 const inspectorForm = document.getElementById('inspectorForm');
+const inspGroupRow = document.getElementById('inspGroupRow');
+const inspGroupLabel = document.getElementById('inspGroupLabel');
+const inspSelectGroupBtn = document.getElementById('inspSelectGroupBtn');
+const inspRemoveFromGroupBtn = document.getElementById('inspRemoveFromGroupBtn');
 const inspNameInput = document.getElementById('inspName');
 const inspWidthInput = document.getElementById('inspWidth');
 const inspHeightInput = document.getElementById('inspHeight');
 const inspXInput = document.getElementById('inspX');
 const inspYInput = document.getElementById('inspY');
+const inspShapeRectBtn = document.getElementById('inspShapeRectBtn');
+const inspShapeLBtn = document.getElementById('inspShapeLBtn');
+const inspCutoutFields = document.getElementById('inspCutoutFields');
+const inspCutoutCorners = document.getElementById('inspCutoutCorners');
+const inspCutoutWInput = document.getElementById('inspCutoutW');
+const inspCutoutHInput = document.getElementById('inspCutoutH');
 const inspRotateCcwBtn = document.getElementById('inspRotateCcwBtn');
 const inspRotateCwBtn = document.getElementById('inspRotateCwBtn');
 const inspColorSwatchesEl = document.getElementById('inspColorSwatches');
@@ -136,8 +189,36 @@ const inspForwardBtn = document.getElementById('inspForwardBtn');
 const inspBackwardBtn = document.getElementById('inspBackwardBtn');
 const inspBackBtn = document.getElementById('inspBackBtn');
 
+// Group Inspector
+const groupInspectorPanel = document.getElementById('groupInspectorPanel');
+const groupInspCloseBtn = document.getElementById('groupInspCloseBtn');
+const groupInspNameInput = document.getElementById('groupInspName');
+const groupInspMeta = document.getElementById('groupInspMeta');
+const groupRotateCcwBtn = document.getElementById('groupRotateCcwBtn');
+const groupRotateCwBtn = document.getElementById('groupRotateCwBtn');
+const groupLockBtn = document.getElementById('groupLockBtn');
+const groupDuplicateBtn = document.getElementById('groupDuplicateBtn');
+const groupUngroupBtn = document.getElementById('groupUngroupBtn');
+const groupFrontBtn = document.getElementById('groupFrontBtn');
+const groupForwardBtn = document.getElementById('groupForwardBtn');
+const groupBackwardBtn = document.getElementById('groupBackwardBtn');
+const groupBackBtn = document.getElementById('groupBackBtn');
+const groupDeleteBtn = document.getElementById('groupDeleteBtn');
+
+// Multi-Selection Inspector
+const multiInspectorPanel = document.getElementById('multiInspectorPanel');
+const multiInspCloseBtn = document.getElementById('multiInspCloseBtn');
+const multiInspTitle = document.getElementById('multiInspTitle');
+const multiInspSummary = document.getElementById('multiInspSummary');
+const multiGroupNameInput = document.getElementById('multiGroupNameInput');
+const multiGroupBtn = document.getElementById('multiGroupBtn');
+const multiLockAllBtn = document.getElementById('multiLockAllBtn');
+const multiUnlockAllBtn = document.getElementById('multiUnlockAllBtn');
+const multiDeleteBtn = document.getElementById('multiDeleteBtn');
+
 // Layers
 const furnitureCountEl = document.getElementById('furnitureCount');
+const layersGroupBtn = document.getElementById('layersGroupBtn');
 const layersClearAllBtn = document.getElementById('layersClearAllBtn');
 const referenceBanner = document.getElementById('referenceBanner');
 const referenceBannerText = document.getElementById('referenceBannerText');
@@ -149,11 +230,16 @@ const furnitureListEl = document.getElementById('furnitureList');
 const measureBanner = document.getElementById('measureBanner');
 const measureBannerText = document.getElementById('measureBannerText');
 const exitMeasureBtn = document.getElementById('exitMeasureBtn');
+const placementBanner = document.getElementById('placementBanner');
+const placementBannerText = document.getElementById('placementBannerText');
+const cancelPlacementBtn = document.getElementById('cancelPlacementBtn');
+
 const zoomOutBtn = document.getElementById('zoomOutBtn');
 const zoomFitBtn = document.getElementById('zoomFitBtn');
 const zoomFitValueEl = zoomFitBtn.querySelector('bdi') || zoomFitBtn;
 const zoomInBtn = document.getElementById('zoomInBtn');
 const zoomResetFitBtn = document.getElementById('zoomResetFitBtn');
+const houseViewToggleBtn = document.getElementById('houseViewToggleBtn');
 
 const cursorCoordsValEl = document.getElementById('cursorCoordsVal');
 const statusSummaryEl = document.getElementById('statusSummary');
@@ -166,10 +252,28 @@ const editNameInput = document.getElementById('editName');
 const editWidthInput = document.getElementById('editWidth');
 const editHeightInput = document.getElementById('editHeight');
 const editRotInfo = document.getElementById('editRotInfo');
+const editShapeRectBtn = document.getElementById('editShapeRectBtn');
+const editShapeLBtn = document.getElementById('editShapeLBtn');
+const editCutoutFields = document.getElementById('editCutoutFields');
+const editCutoutCorners = document.getElementById('editCutoutCorners');
+const editCutoutWInput = document.getElementById('editCutoutW');
+const editCutoutHInput = document.getElementById('editCutoutH');
 const editColorSwatchesEl = document.getElementById('editColorSwatches');
 const editColorInput = document.getElementById('editColor');
 const editIsFixedInput = document.getElementById('editIsFixed');
 const editFormError = document.getElementById('editFormError');
+
+const roomModal = document.getElementById('roomModal');
+const roomModalTitle = document.getElementById('roomModalTitle');
+const roomModalForm = document.getElementById('roomModalForm');
+const roomModalPresetsWrap = document.getElementById('roomModalPresetsWrap');
+const roomModalPresets = document.getElementById('roomModalPresets');
+const roomModalNameInput = document.getElementById('roomModalName');
+const roomModalDimsRow = document.getElementById('roomModalDimsRow');
+const roomModalWidthInput = document.getElementById('roomModalWidth');
+const roomModalHeightInput = document.getElementById('roomModalHeight');
+const roomModalError = document.getElementById('roomModalError');
+const roomModalSubmitBtn = document.getElementById('roomModalSubmitBtn');
 
 const bulkImportModal = document.getElementById('bulkImportModal');
 const bulkSampleBtn = document.getElementById('bulkSampleBtn');
@@ -187,29 +291,67 @@ const furnitureContextMenu = document.getElementById('furnitureContextMenu');
 const canvasContextMenu = document.getElementById('canvasContextMenu');
 const ctxLockIcon = document.getElementById('ctxLockIcon');
 const ctxLockLabel = document.getElementById('ctxLockLabel');
+const ctxCutoutLabel = document.getElementById('ctxCutoutLabel');
 
 // Interactive state
+let viewMode = 'room'; // 'room' | 'house'
 let mode = 'select'; // 'select' | 'measure'
 let zoom = 1;
+let houseZoom = 1;
+let houseSelectedRoomId = null;
+let houseHoveredRoomId = null;
+
 let selectedAddColor = COLOR_PALETTE[0];
+let addCutoutEnabled = false;
+let addCutoutCorner = 'bottom-right';
+let inspCutoutCorner = 'bottom-right';
+let editCutoutEnabled = false;
+let editCutoutCorner = 'bottom-right';
+
 let editingFurnitureId = null;
+let roomModalMode = 'create'; // 'create' | 'rename'
+let roomModalTargetId = null;
 let contextTargetId = null;
 let lastCanvasContextRoomPt = null;
 let hoveredId = null;
 let cursorCm = null;
 let activeGuides = [];
-let measurement = null; // { type: 'furniture', firstId, secondId } | { type: 'points', p1, p2 }
-let measurePreview = null; // { fromId, toId?, toPointCm? }
+let measurement = null;
+let measurePreview = null;
+
+// Placement / drag-from-sidebar state
+let pendingPlacePreset = null; // { preset, rotation }
+let presetDrag = null; // { preset, pointerId, pointerType, startX, startY, started, rotation, ghostEl, btn }
+let placementPreview = null; // { item, fits, showDistances }
 
 // Pointer & gesture state
 let isDragging = false;
-let isResizing = false;
-let activeResizeHandle = null;
+let dragAllowFixed = false;
+let dragMode = 'single'; // 'single' | 'group'
+let dragGroupIds = [];
+let dragStartRoomPt = { x: 0, y: 0 };
+let dragStartPosMap = null; // Map<id, {x,y}>
 let dragOffsetCm = { x: 0, y: 0 };
+
+let isResizing = false;
+let resizingMode = null; // 'resize' | 'cutout'
+let activeResizeHandle = null;
 let dragStartSnapshot = null;
+
 let lockedDragNotified = false;
 let pendingLockedHitId = null;
 let pendingLockedStartPx = null;
+
+// Marquee selection state
+let marqueeActive = false;
+let marqueeStartPx = null;
+let marqueeRectPx = null;
+
+// House drag state
+let isDraggingHouseRoom = false;
+let houseDragRoomId = null;
+let houseDragOffsetCm = { x: 0, y: 0 };
+let houseDragStartSnapshot = null;
 
 // Pan / Spacebar / Multi-touch state
 let isSpaceDown = false;
@@ -220,7 +362,7 @@ const activePointers = new Map();
 let pinchState = null;
 
 // Measure click-vs-drag state
-let measureDownInfo = null; // { pointerId, startPx, startPy, startRoomPt, hitId, dragged }
+let measureDownInfo = null;
 
 let lastBulkParsed = { rows: [], validItems: [], invalidCount: 0 };
 let autosaveTimer = null;
@@ -233,23 +375,30 @@ const BULK_SAMPLE_TEXT = [
     'ארון בגדים, 160, 60, אחסון, כן'
 ].join('\n');
 
-// Restore background image from saved dataUrl if present
-function hydrateBackgroundImage(dataUrl) {
-    if (!dataUrl) return;
+// Hydrate background images for all rooms
+function hydrateRoomImage(roomEntry) {
+    if (!roomEntry?.backgroundImageDataUrl) return;
     const img = new Image();
     img.onload = () => {
-        store.state.backgroundImage = img;
+        const target = store.getRoomById(roomEntry.id);
+        if (!target) return;
+        target.backgroundImage = img;
         drawCanvasOnly();
         updateReferenceIndicators();
     };
-    img.src = dataUrl;
+    img.src = roomEntry.backgroundImageDataUrl;
 }
 
-if (savedData?.backgroundImageDataUrl) {
-    hydrateBackgroundImage(savedData.backgroundImageDataUrl);
+function hydrateAllRoomImages() {
+    for (const r of store.state.rooms) {
+        if (r.backgroundImageDataUrl && !r.backgroundImage) {
+            hydrateRoomImage(r);
+        }
+    }
 }
+hydrateAllRoomImages();
 
-// Inline error helper
+// Helpers
 function setInlineError(el, msg) {
     if (!el) return;
     if (msg) {
@@ -269,16 +418,119 @@ function setButtonIconAndLabel(btn, iconName, labelText, iconSize = 14) {
     btn.appendChild(span);
 }
 
+function setShapeToggleState(rectBtn, lBtn, fieldsEl, isL) {
+    rectBtn.classList.toggle('active', !isL);
+    rectBtn.setAttribute('aria-pressed', !isL ? 'true' : 'false');
+    lBtn.classList.toggle('active', isL);
+    lBtn.setAttribute('aria-pressed', isL ? 'true' : 'false');
+    fieldsEl.hidden = !isL;
+}
+
+function makeDefaultCutout(width, height, corner = 'bottom-right') {
+    const w = Math.max(10, Number(width) || 100);
+    const h = Math.max(10, Number(height) || 80);
+    return normalizeCutout({
+        corner,
+        width: Math.round(w * 0.55),
+        height: Math.round(h * 0.55)
+    }, w, h) || { corner, width: 5, height: 5 };
+}
+
+function buildPlacementCandidate(preset, centerRoomPt, rotation, snapDisabled = false) {
+    const rot = normalizeRotation(rotation || 0);
+    const temp = {
+        id: '__preview__',
+        name: preset.name,
+        width: preset.width,
+        height: preset.height,
+        rotation: rot,
+        color: preset.color,
+        category: preset.category || '',
+        shape: preset.shape || '',
+        cutout: preset.cutout ? { ...preset.cutout } : null,
+        isFixed: Boolean(preset.isFixed),
+        x: 0,
+        y: 0
+    };
+    const fits = fitsInRoom(temp.width, temp.height, rot, store.state.room);
+    const eff = getEffectiveSize(temp);
+    if (!fits) {
+        return {
+            item: {
+                ...temp,
+                x: round1(centerRoomPt.x - eff.width / 2),
+                y: round1(centerRoomPt.y - eff.height / 2)
+            },
+            fits: false,
+            guides: []
+        };
+    }
+
+    const rawX = centerRoomPt.x - eff.width / 2;
+    const rawY = centerRoomPt.y - eff.height / 2;
+    const snapped = computeSnappedPosition(
+        rawX,
+        rawY,
+        temp,
+        store.state.furniture,
+        store.state.room,
+        {
+            snapEnabled: store.state.settings.snapEnabled && !snapDisabled,
+            gridSnapCm: store.state.settings.gridSnapCm,
+            snapThresholdCm: computePixelSnapThreshold(renderer.metrics.scale)
+        }
+    );
+    return {
+        item: { ...temp, x: snapped.x, y: snapped.y },
+        fits: true,
+        guides: snapped.guides
+    };
+}
+
+function clearPlacementMode() {
+    pendingPlacePreset = null;
+    placementPreview = null;
+    activeGuides = [];
+    placementBanner.hidden = true;
+    updateCanvasCursor();
+    drawCanvasOnly();
+}
+
+function enterPlacementMode(preset) {
+    if (viewMode === 'house') setViewMode('room');
+    if (mode === 'measure') setMode('select');
+    pendingPlacePreset = { preset, rotation: 0 };
+    placementPreview = null;
+    placementBannerText.textContent = `מקם "${preset.name}"${preset.isFixed ? ' (נעול)' : ''} — לחץ בחדר · R לסיבוב`;
+    placementBanner.hidden = false;
+    updateCanvasCursor();
+    if (window.innerWidth <= 900) setMobileSidebarOpen(false);
+}
+
 // Rendering helpers
 function resizeAndRender() {
     const innerW = canvasStage.clientWidth || 640;
     const innerH = canvasStage.clientHeight || 480;
-    renderer.computeMetrics(store.state.room, innerW, innerH, zoom);
-    zoomFitValueEl.textContent = `${Math.round(zoom * 100)}%`;
+    if (viewMode === 'house') {
+        renderer.computeHouseMetrics(store.state.rooms, innerW, innerH, houseZoom);
+        zoomFitValueEl.textContent = `${Math.round(houseZoom * 100)}%`;
+    } else {
+        renderer.computeMetrics(store.state.room, innerW, innerH, zoom);
+        zoomFitValueEl.textContent = `${Math.round(zoom * 100)}%`;
+    }
     drawCanvasOnly();
 }
 
 function drawCanvasOnly() {
+    if (viewMode === 'house') {
+        renderer.renderHouse(store.state, {
+            hoveredRoomId: houseHoveredRoomId,
+            selectedRoomId: houseSelectedRoomId || store.state.activeRoomId,
+            guides: activeGuides
+        });
+        return;
+    }
+
     const selected = store.getSelected();
     renderer.render(store.state, {
         guides: activeGuides,
@@ -287,11 +539,57 @@ function drawCanvasOnly() {
         hoveredId,
         mode,
         cursorCm,
-        resizingId: isResizing && selected ? selected.id : null
+        resizingId: isResizing && selected ? selected.id : null,
+        resizingMode: isResizing ? resizingMode : null,
+        marqueeRectPx,
+        placementPreview
     });
 }
 
+function setViewMode(nextMode) {
+    if (viewMode === nextMode) return;
+    hideAllMenus();
+    isDragging = false;
+    isResizing = false;
+    isDraggingHouseRoom = false;
+    marqueeActive = false;
+    marqueeRectPx = null;
+    activeGuides = [];
+    clearPlacementMode();
+
+    viewMode = nextMode;
+    const isHouse = viewMode === 'house';
+    if (isHouse) {
+        mode = 'select';
+        measurement = null;
+        measurePreview = null;
+        houseSelectedRoomId = store.state.activeRoomId;
+    }
+
+    sidebar.classList.toggle('house-mode', isHouse);
+    backToRoomBtn.hidden = !isHouse;
+    roomSizeAnchor.hidden = isHouse;
+    modeToolGroup.hidden = isHouse;
+    refMenuAnchor.hidden = isHouse;
+    houseViewToggleBtn.classList.toggle('active', isHouse);
+    houseViewToggleBtn.setAttribute('aria-pressed', isHouse ? 'true' : 'false');
+
+    updateToolbarControls();
+    updateRoomInputsAndMeta();
+    renderHouseUI();
+    updateStatusBar();
+    resizeAndRender();
+}
+
 function setZoomAnchored(nextZoom, anchorClientX = null, anchorClientY = null) {
+    if (viewMode === 'house') {
+        const clamped = clamp(Math.round(nextZoom * 100) / 100, 0.35, 3.0);
+        if (clamped === houseZoom) return;
+        houseZoom = clamped;
+        resizeAndRender();
+        return;
+    }
+
     const clampedZoom = clamp(Math.round(nextZoom * 100) / 100, 0.4, 3.5);
     if (clampedZoom === zoom) return;
 
@@ -326,6 +624,7 @@ function setZoomAnchored(nextZoom, anchorClientX = null, anchorClientY = null) {
 // Popovers & menus
 function closeAllPopovers() {
     for (const [menu, trigger] of [
+        [roomSwitcherPopover, roomSwitcherTrigger],
         [roomSizePopover, roomSizeTrigger],
         [refPopover, refMenuBtn],
         [projectPopover, projectMenuBtn]
@@ -376,13 +675,71 @@ function switchAddTab(tab) {
 
 // Sync UI sections
 function updateRoomInputsAndMeta() {
-    const { width, height } = store.state.room;
+    const activeEntry = store.getActiveRoom();
+    const { width, height } = activeEntry.room;
+    activeRoomNameLabel.textContent = activeEntry.name;
     roomWidthInput.value = String(width);
     roomHeightInput.value = String(height);
     roomSizeLabel.textContent = `${width}×${height}`;
     const areaSqm = ((width * height) / 10000).toFixed(2);
     roomAreaLabel.textContent = `${areaSqm} מ"ר`;
     syncRoomDirtyState();
+}
+
+function renderHouseUI() {
+    const rooms = store.state.rooms || [];
+    const totalArea = rooms.reduce((sum, r) => sum + (r.room.width * r.room.height) / 10000, 0).toFixed(2);
+    const countLabel = formatCount(rooms.length, 'חדר', 'חדרים');
+    roomSwitcherCount.textContent = countLabel;
+    houseRoomsCount.textContent = countLabel;
+    houseTotalAreaMeta.textContent = `${totalArea} מ"ר`;
+
+    renderRoomSwitcherList(roomSwitcherList, store.state, {
+        onSelectRoom: (id) => {
+            hideAllMenus();
+            store.setActiveRoom(id);
+            houseSelectedRoomId = id;
+            if (viewMode === 'house') setViewMode('room');
+        }
+    });
+
+    renderHouseRoomsList(houseRoomsList, store.state, {
+        onSelectRoom: (id) => {
+            houseSelectedRoomId = id;
+            store.setActiveRoom(id);
+            drawCanvasOnly();
+        },
+        onOpenRoom: (id) => {
+            store.setActiveRoom(id);
+            setViewMode('room');
+        },
+        onRenameRoom: (id) => openRoomModal('rename', id),
+        onDuplicateRoom: (id) => {
+            const res = store.duplicateRoom(id);
+            if (res.ok) {
+                houseSelectedRoomId = res.room.id;
+                showToast(`שוכפל חדר "${res.room.name}"`, 'success', 1800);
+            }
+        },
+        onDeleteRoom: async (id) => {
+            const target = store.getRoomById(id);
+            if (!target) return;
+            const ok = await showConfirmDialog({
+                title: 'מחיקת חדר',
+                message: `למחוק את החדר "${target.name}" ואת כל הרהיטים שבו? ניתן לבטל עם Ctrl+Z.`,
+                okLabel: 'מחק חדר',
+                danger: true
+            });
+            if (!ok) return;
+            const res = store.deleteRoom(id);
+            if (res.ok) {
+                houseSelectedRoomId = store.state.activeRoomId;
+                showToast(`נמחק חדר "${target.name}"`, 'info', 2000);
+            } else if (res.error) {
+                showToast(res.error, 'warning');
+            }
+        }
+    });
 }
 
 function syncRoomDirtyState() {
@@ -413,7 +770,7 @@ function updateToolbarControls() {
     wallDistToggleBtn.classList.toggle('active', showWallDistances);
     wallDistToggleBtn.setAttribute('aria-pressed', showWallDistances ? 'true' : 'false');
 
-    const isMeasure = mode === 'measure';
+    const isMeasure = viewMode === 'room' && mode === 'measure';
     modeSelectBtn.classList.toggle('active', !isMeasure);
     modeSelectBtn.setAttribute('aria-pressed', !isMeasure ? 'true' : 'false');
     modeMeasureBtn.classList.toggle('active', isMeasure);
@@ -423,6 +780,7 @@ function updateToolbarControls() {
 
     clearAllMenuBtn.disabled = store.state.furniture.length === 0;
     layersClearAllBtn.disabled = store.state.furniture.length === 0;
+    layersGroupBtn.disabled = store.state.selectedIds.length < 2 || Boolean(store.state.selectedGroupId);
 }
 
 function updateReferenceIndicators() {
@@ -462,17 +820,39 @@ function updateReferenceIndicators() {
 }
 
 function syncContextualSidebar() {
-    const selected = store.getSelected();
-    if (!selected) {
-        addPanel.hidden = false;
-        inspectorPanel.hidden = true;
-        setInlineError(inspError, '');
+    const selectedGroup = store.getSelectedGroup();
+    const selectedItems = store.getSelectedItems();
+    const singleItem = store.getSelected();
+
+    addPanel.hidden = true;
+    inspectorPanel.hidden = true;
+    groupInspectorPanel.hidden = true;
+    multiInspectorPanel.hidden = true;
+
+    if (selectedGroup && selectedItems.length > 0) {
+        groupInspectorPanel.hidden = false;
+        syncGroupInspectorFields(selectedGroup, selectedItems);
         return;
     }
 
-    addPanel.hidden = true;
-    inspectorPanel.hidden = false;
-    syncInspectorFields(selected);
+    if (selectedItems.length > 1) {
+        multiInspectorPanel.hidden = false;
+        multiInspTitle.textContent = `נבחרו ${formatCount(selectedItems.length, 'פריט', 'פריטים')}`;
+        const gb = getMultiBounds(selectedItems);
+        multiInspSummary.textContent = gb
+            ? `תיחום משותף: ${ltrIsolate(`${gb.width}×${gb.height}`)} ס"מ`
+            : `${formatCount(selectedItems.length, 'פריט', 'פריטים')} נבחרו`;
+        return;
+    }
+
+    if (singleItem) {
+        inspectorPanel.hidden = false;
+        syncInspectorFields(singleItem);
+        return;
+    }
+
+    addPanel.hidden = false;
+    setInlineError(inspError, '');
 }
 
 function syncInspectorFields(item) {
@@ -485,6 +865,26 @@ function syncInspectorFields(item) {
     if (activeEl !== inspXInput) inspXInput.value = String(item.x);
     if (activeEl !== inspYInput) inspYInput.value = String(item.y);
 
+    // Group membership pill
+    const grp = item.groupId ? store.getGroupById(item.groupId) : null;
+    if (grp) {
+        inspGroupRow.hidden = false;
+        inspGroupLabel.textContent = `בקבוצה: ${grp.name}`;
+    } else {
+        inspGroupRow.hidden = true;
+    }
+
+    // L-shape cutout fields (shown in effective screen orientation!)
+    const effCutout = getEffectiveCutout(item);
+    const hasCutout = Boolean(effCutout);
+    setShapeToggleState(inspShapeRectBtn, inspShapeLBtn, inspCutoutFields, hasCutout);
+    if (effCutout) {
+        inspCutoutCorner = effCutout.corner;
+        setActiveCorner(inspCutoutCorners, inspCutoutCorner);
+        if (activeEl !== inspCutoutWInput) inspCutoutWInput.value = String(effCutout.width);
+        if (activeEl !== inspCutoutHInput) inspCutoutHInput.value = String(effCutout.height);
+    }
+
     inspColorInput.value = item.color;
     setActiveSwatch(inspColorSwatchesEl, item.color);
 
@@ -493,6 +893,11 @@ function syncInspectorFields(item) {
     inspHeightInput.disabled = locked;
     inspXInput.disabled = locked;
     inspYInput.disabled = locked;
+    inspShapeRectBtn.disabled = locked;
+    inspShapeLBtn.disabled = locked;
+    inspCutoutWInput.disabled = locked;
+    inspCutoutHInput.disabled = locked;
+    inspCutoutCorners.querySelectorAll('button').forEach(b => { b.disabled = locked; });
     inspRotateCcwBtn.disabled = locked;
     inspRotateCwBtn.disabled = locked;
 
@@ -508,9 +913,42 @@ function syncInspectorFields(item) {
     inspBackBtn.disabled = isBottom;
 }
 
+function syncGroupInspectorFields(group, members) {
+    if (document.activeElement !== groupInspNameInput) {
+        groupInspNameInput.value = group.name;
+    }
+    const gb = getMultiBounds(members);
+    const isLocked = group.isLocked || members.every(m => m.isFixed);
+    groupInspMeta.textContent = `${formatCount(members.length, 'פריט', 'פריטים')}${gb ? ` · ${ltrIsolate(`${gb.width}×${gb.height}`)} ס"מ` : ''}${isLocked ? ' · נעולה' : ''}`;
+
+    groupRotateCcwBtn.disabled = isLocked || members.some(m => m.isFixed);
+    groupRotateCwBtn.disabled = isLocked || members.some(m => m.isFixed);
+    setButtonIconAndLabel(groupLockBtn, isLocked ? 'unlock' : 'lock', isLocked ? 'שחרר' : 'נעל', 14);
+    groupLockBtn.classList.toggle('locked-active', isLocked);
+}
+
 function updateStatusBar() {
-    const selected = store.getSelected();
     statusSummaryEl.textContent = '';
+
+    if (viewMode === 'house') {
+        const rooms = store.state.rooms || [];
+        const totalArea = rooms.reduce((sum, r) => sum + (r.room.width * r.room.height) / 10000, 0).toFixed(1);
+        const chip = document.createElement('span');
+        chip.className = 'status-chip';
+        chip.textContent = `תצוגת כל הבית: ${formatCount(rooms.length, 'חדר', 'חדרים')} (${ltrIsolate(totalArea)} מ"ר)`;
+        statusSummaryEl.appendChild(chip);
+        statusShortcutHintEl.textContent = 'גרור חדר לסידור · לחיצה כפולה לפתיחת חדר · H חזרה';
+        return;
+    }
+
+    if (pendingPlacePreset) {
+        const chip = document.createElement('span');
+        chip.className = 'status-chip';
+        chip.textContent = `מצב מיקום: ${pendingPlacePreset.preset.name}`;
+        statusSummaryEl.appendChild(chip);
+        statusShortcutHintEl.textContent = 'לחץ למיקום · R לסיבוב · Shift לביטול הצמדה · Esc לביטול';
+        return;
+    }
 
     if (mode === 'measure') {
         const chip = document.createElement('span');
@@ -549,6 +987,29 @@ function updateStatusBar() {
         return;
     }
 
+    const selectedGroup = store.getSelectedGroup();
+    const selectedItems = store.getSelectedItems();
+    if (selectedGroup && selectedItems.length > 0) {
+        const chip = document.createElement('span');
+        chip.className = 'status-chip';
+        chip.textContent = `קבוצה "${selectedGroup.name}" (${formatCount(selectedItems.length, 'פריט', 'פריטים')})${selectedGroup.isLocked ? ' · נעולה' : ''}`;
+        statusSummaryEl.appendChild(chip);
+        statusShortcutHintEl.textContent = selectedGroup.isLocked
+            ? 'Ctrl+L לשחרור · Alt+גרירה להזזה זמנית'
+            : 'R סיבוב · Ctrl+Shift+G פירוק · לחיצה כפולה על פריט לבחירה בודדת';
+        return;
+    }
+
+    if (selectedItems.length > 1) {
+        const chip = document.createElement('span');
+        chip.className = 'status-chip';
+        chip.textContent = `${formatCount(selectedItems.length, 'פריט', 'פריטים')} נבחרו`;
+        statusSummaryEl.appendChild(chip);
+        statusShortcutHintEl.textContent = 'Ctrl+G לקיבוץ · חיצים להזזה · Delete למחיקה';
+        return;
+    }
+
+    const selected = store.getSelected();
     if (selected) {
         const eff = getEffectiveSize(selected);
         const chip = document.createElement('span');
@@ -558,6 +1019,7 @@ function updateStatusBar() {
         dimsBdi.className = 'ltr-num';
         dimsBdi.textContent = `${eff.width}×${eff.height}`;
         chip.append(dimsBdi, document.createTextNode(' ס"מ'));
+        if (selected.cutout) chip.appendChild(document.createTextNode(' · L'));
         if (selected.rotation) {
             chip.appendChild(document.createTextNode(' · '));
             const rotBdi = document.createElement('bdi');
@@ -565,33 +1027,54 @@ function updateStatusBar() {
             rotBdi.textContent = `${selected.rotation}°`;
             chip.appendChild(rotBdi);
         }
-        if (selected.isFixed) {
-            chip.appendChild(document.createTextNode(' · נעול'));
-        }
+        if (selected.isFixed) chip.appendChild(document.createTextNode(' · נעול'));
         chip.appendChild(document.createTextNode(')'));
         statusSummaryEl.appendChild(chip);
         statusShortcutHintEl.textContent = selected.isFixed
-            ? 'Ctrl+L לביטול נעילה'
-            : 'R סיבוב · חיצים להזזה · Shift לביטול הצמדה';
+            ? 'Ctrl+L לביטול נעילה · Alt+גרירה להזזה מהירה'
+            : (selected.cutout ? 'גרור את היהלום לעריכת שבירת הפינה · R סיבוב' : 'R סיבוב · חיצים להזזה · Shift לביטול הצמדה');
         return;
     }
 
-    statusShortcutHintEl.textContent = 'Space+גרירה להזזת לוח · Ctrl+גלגלת לזום · M מדידה';
+    statusShortcutHintEl.textContent = 'גרור תבנית ללוח · Space+גרירה לפאן · H כל הבית';
 }
 
 function renderSidebarList() {
     furnitureCountEl.textContent = formatCount(store.state.furniture.length, 'רהיט', 'רהיטים');
     renderFurnitureList(furnitureListEl, store.state, {
         onSelect: (id) => store.select(id),
+        onToggleSelect: (id) => store.toggleSelectItem(id),
+        onSelectGroup: (gid) => store.selectGroup(gid),
+        onToggleGroupCollapse: (gid) => store.toggleGroupCollapsed(gid),
+        onToggleGroupLock: (gid) => {
+            const res = store.toggleGroupLock(gid);
+            if (res.ok) showToast(res.isLocked ? 'הקבוצה ננעלה' : 'נעילת הקבוצה בוטלה', 'info', 1800);
+        },
+        onUngroup: (gid) => {
+            const res = store.ungroup(gid);
+            if (res.ok) showToast('הקבוצה פורקה', 'info', 1800);
+        },
+        onDeleteGroup: (gid) => {
+            const grp = store.getGroupById(gid);
+            const res = store.deleteGroup(gid);
+            if (res.ok) showToast(grp ? `נמחקה קבוצה "${grp.name}"` : 'הקבוצה נמחקה', 'info', 2000);
+        },
+        onAddToGroup: (itemId, gid) => {
+            const res = store.addItemToGroup(itemId, gid);
+            if (res.ok) showToast('הפריט צורף לקבוצה', 'info', 1600);
+        },
+        onRemoveFromGroup: (itemId) => {
+            const res = store.removeItemFromGroup(itemId);
+            if (res.ok) showToast('הפריט הוצא מהקבוצה', 'info', 1600);
+        },
         onEdit: (id) => openEditModal(id),
         onDelete: (id) => handleDeleteFurniture(id),
         onToggleLock: (id) => {
             const res = store.toggleLock(id);
             if (res.ok) showToast(res.isFixed ? 'הפריט ננעל' : 'הנעילה בוטלה', 'info', 1800);
         },
-        onReorder: (fromUi, toUi) => {
-            store.reorderByUiIndex(fromUi, toUi);
-        },
+        onReorder: (fromUi, toUi) => store.reorderByUiIndex(fromUi, toUi),
+        onReorderByIds: (fromId, toId, insertAbove) => store.reorderLayerByIds(fromId, toId, insertAbove),
         onContextMenu: (cx, cy, id) => {
             store.select(id);
             openFurnitureContextMenu(cx, cy, id);
@@ -626,25 +1109,25 @@ function scheduleAutosave() {
 
 // Store subscription with fast paths
 store.subscribe((_state, { reason }) => {
-    if (reason === 'drag' || reason === 'resize') {
+    if (reason === 'drag' || reason === 'resize' || reason === 'house-drag') {
         drawCanvasOnly();
         updateStatusBar();
         const sel = store.getSelected();
-        if (sel && !inspectorPanel.hidden) {
-            syncInspectorFields(sel);
-        }
+        if (sel && !inspectorPanel.hidden) syncInspectorFields(sel);
         return;
     }
 
     if (reason === 'select') {
-        syncFurnitureListSelection(furnitureListEl, store.state.selectedId);
+        syncFurnitureListSelection(furnitureListEl, store.state);
         syncContextualSidebar();
+        updateToolbarControls();
         updateStatusBar();
         drawCanvasOnly();
         return;
     }
 
-    if (reason === 'room' || reason === 'load' || reason === 'undo' || reason === 'redo') {
+    if (reason === 'room' || reason === 'room-switch' || reason === 'room-add' ||
+        reason === 'room-delete' || reason === 'load' || reason === 'undo' || reason === 'redo') {
         updateRoomInputsAndMeta();
         resizeAndRender();
     } else {
@@ -652,16 +1135,18 @@ store.subscribe((_state, { reason }) => {
     }
 
     renderSidebarList();
+    renderHouseUI();
     syncContextualSidebar();
     updateToolbarControls();
     updateReferenceIndicators();
     updateStatusBar();
-
     scheduleAutosave();
 });
 
 // Mode handling
 function setMode(nextMode) {
+    if (viewMode === 'house') setViewMode('room');
+    clearPlacementMode();
     mode = nextMode;
     isDragging = false;
     isResizing = false;
@@ -669,11 +1154,7 @@ function setMode(nextMode) {
     activeGuides = [];
     measurePreview = null;
     measureDownInfo = null;
-    if (mode === 'select') {
-        measurement = null;
-    } else {
-        measurement = null;
-    }
+    measurement = null;
     updateToolbarControls();
     updateStatusBar();
     updateCanvasCursor(null);
@@ -690,21 +1171,23 @@ function openFurnitureContextMenu(clientX, clientY, id) {
     ctxLockIcon.textContent = '';
     ctxLockIcon.appendChild(createIcon(item.isFixed ? 'unlock' : 'lock', 15));
     ctxLockLabel.textContent = item.isFixed ? 'בטל נעילה' : 'נעל פריט';
+    ctxCutoutLabel.textContent = item.cutout ? 'הפוך למלבן (בטל חיתוך)' : 'שבירת פינה (צורת L)';
 
     const idx = store.state.furniture.findIndex(f => f.id === id);
     const isTop = idx === store.state.furniture.length - 1;
     const isBottom = idx <= 0;
 
-    const rotateBtn = furnitureContextMenu.querySelector('[data-ctx="rotate"]');
-    const frontBtn = furnitureContextMenu.querySelector('[data-ctx="front"]');
-    const forwardBtn = furnitureContextMenu.querySelector('[data-ctx="forward"]');
-    const backwardBtn = furnitureContextMenu.querySelector('[data-ctx="backward"]');
-    const backBtn = furnitureContextMenu.querySelector('[data-ctx="back"]');
-    if (rotateBtn) rotateBtn.disabled = item.isFixed;
-    if (frontBtn) frontBtn.disabled = isTop;
-    if (forwardBtn) forwardBtn.disabled = isTop;
-    if (backwardBtn) backwardBtn.disabled = isBottom;
-    if (backBtn) backBtn.disabled = isBottom;
+    const q = sel => furnitureContextMenu.querySelector(sel);
+    if (q('[data-ctx="rotate"]')) q('[data-ctx="rotate"]').disabled = item.isFixed;
+    if (q('[data-ctx="toggle-cutout"]')) q('[data-ctx="toggle-cutout"]').disabled = item.isFixed;
+    if (q('[data-ctx="group"]')) q('[data-ctx="group"]').disabled = store.state.selectedIds.length < 2 && !item.groupId;
+    if (q('[data-ctx="select-group"]')) q('[data-ctx="select-group"]').hidden = !item.groupId;
+    if (q('[data-ctx="remove-from-group"]')) q('[data-ctx="remove-from-group"]').hidden = !item.groupId;
+    if (q('[data-ctx="ungroup"]')) q('[data-ctx="ungroup"]').hidden = !item.groupId;
+    if (q('[data-ctx="front"]')) q('[data-ctx="front"]').disabled = isTop;
+    if (q('[data-ctx="forward"]')) q('[data-ctx="forward"]').disabled = isTop;
+    if (q('[data-ctx="backward"]')) q('[data-ctx="backward"]').disabled = isBottom;
+    if (q('[data-ctx="back"]')) q('[data-ctx="back"]').disabled = isBottom;
 
     positionContextMenu(furnitureContextMenu, clientX, clientY);
 }
@@ -715,14 +1198,69 @@ function openCanvasContextMenu(clientX, clientY, roomPt = null) {
 
     const hasRef = store.state.referenceFurniture.length > 0 || Boolean(store.state.backgroundImage);
     const hasItems = store.state.furniture.length > 0;
-    const clearRefItem = canvasContextMenu.querySelector('[data-canvas-ctx="clear-ref"]');
-    const saveRefItem = canvasContextMenu.querySelector('[data-canvas-ctx="save-ref"]');
-    const clearAllItem = canvasContextMenu.querySelector('[data-canvas-ctx="clear-all"]');
-    if (clearRefItem) clearRefItem.disabled = !hasRef;
-    if (saveRefItem) saveRefItem.disabled = !hasItems;
-    if (clearAllItem) clearAllItem.disabled = !hasItems;
+    const q = sel => canvasContextMenu.querySelector(sel);
+    if (q('[data-canvas-ctx="clear-ref"]')) q('[data-canvas-ctx="clear-ref"]').disabled = !hasRef;
+    if (q('[data-canvas-ctx="save-ref"]')) q('[data-canvas-ctx="save-ref"]').disabled = !hasItems;
+    if (q('[data-canvas-ctx="select-all"]')) q('[data-canvas-ctx="select-all"]').disabled = !hasItems;
+    if (q('[data-canvas-ctx="clear-all"]')) q('[data-canvas-ctx="clear-all"]').disabled = !hasItems;
 
     positionContextMenu(canvasContextMenu, clientX, clientY);
+}
+
+// Room Modal (Add / Rename)
+function openRoomModal(modalMode = 'create', targetRoomId = null) {
+    hideAllMenus();
+    roomModalMode = modalMode;
+    roomModalTargetId = targetRoomId;
+    setInlineError(roomModalError, '');
+
+    if (modalMode === 'rename') {
+        const entry = store.getRoomById(targetRoomId);
+        if (!entry) return;
+        roomModalTitle.textContent = 'שינוי שם החדר';
+        roomModalPresetsWrap.hidden = true;
+        roomModalDimsRow.hidden = true;
+        roomModalSubmitBtn.textContent = 'שמור שם';
+        roomModalNameInput.value = entry.name;
+    } else {
+        roomModalTitle.textContent = 'הוספת חדר חדש';
+        roomModalPresetsWrap.hidden = false;
+        roomModalDimsRow.hidden = false;
+        roomModalSubmitBtn.textContent = 'צור חדר';
+        roomModalNameInput.value = '';
+        roomModalWidthInput.value = '400';
+        roomModalHeightInput.value = '300';
+    }
+    openModal(roomModal, roomModalNameInput);
+    if (modalMode === 'rename') roomModalNameInput.select();
+}
+
+function handleRoomModalSubmit(e) {
+    e.preventDefault();
+    if (roomModalMode === 'rename') {
+        const res = store.renameRoom(roomModalTargetId, roomModalNameInput.value);
+        if (!res.ok) {
+            setInlineError(roomModalError, res.error || 'שם לא תקין');
+            return;
+        }
+        closeModal(roomModal);
+        showToast(`שם החדר עודכן ל-"${res.room.name}"`, 'success', 1800);
+        return;
+    }
+
+    const res = store.addRoom({
+        name: roomModalNameInput.value || `חדר ${store.state.rooms.length + 1}`,
+        width: Number(roomModalWidthInput.value),
+        height: Number(roomModalHeightInput.value),
+        switchTo: viewMode === 'room'
+    });
+    if (!res.ok) {
+        setInlineError(roomModalError, res.error || 'לא ניתן להוסיף חדר');
+        return;
+    }
+    houseSelectedRoomId = res.room.id;
+    closeModal(roomModal);
+    showToast(`נוסף חדר "${res.room.name}"`, 'success', 2000);
 }
 
 // Edit modal
@@ -737,6 +1275,18 @@ function openEditModal(id) {
     editColorInput.value = item.color;
     editIsFixedInput.checked = item.isFixed;
     setInlineError(editFormError, '');
+
+    const effCutout = getEffectiveCutout(item);
+    editCutoutEnabled = Boolean(effCutout);
+    editCutoutCorner = effCutout?.corner || 'bottom-right';
+    setShapeToggleState(editShapeRectBtn, editShapeLBtn, editCutoutFields, editCutoutEnabled);
+    editCutoutWInput.value = String(effCutout ? effCutout.width : Math.max(5, Math.round(eff.width * 0.5)));
+    editCutoutHInput.value = String(effCutout ? effCutout.height : Math.max(5, Math.round(eff.height * 0.5)));
+
+    buildCornerPicker(editCutoutCorners, editCutoutCorner, (corner) => {
+        editCutoutCorner = corner;
+        setActiveCorner(editCutoutCorners, corner);
+    });
 
     if (item.rotation) {
         editRotInfo.textContent = `הפריט מסובב ב-${ltrIsolate(`${item.rotation}°`)} — המידות המוצגות הן רוחב ועומק בפועל.`;
@@ -762,13 +1312,30 @@ function handleSaveEdit(e) {
     const effW = Number(editWidthInput.value);
     const effH = Number(editHeightInput.value);
     const swapped = item.rotation === 90 || item.rotation === 270;
+    const localW = swapped ? effH : effW;
+    const localH = swapped ? effW : effH;
+
+    let nextCutout = null;
+    if (editCutoutEnabled) {
+        nextCutout = effectiveCutoutToLocal(
+            {
+                corner: editCutoutCorner,
+                width: Number(editCutoutWInput.value),
+                height: Number(editCutoutHInput.value)
+            },
+            item.rotation,
+            localW,
+            localH
+        );
+    }
 
     const res = store.updateFurniture(editingFurnitureId, {
         name: editNameInput.value,
-        width: swapped ? effH : effW,
-        height: swapped ? effW : effH,
+        width: localW,
+        height: localH,
         color: editColorInput.value,
-        isFixed: editIsFixedInput.checked
+        isFixed: editIsFixedInput.checked,
+        cutout: nextCutout
     });
 
     if (!res.ok) {
@@ -862,11 +1429,12 @@ async function handleUpdateRoom() {
     showToast(`מידות החדר עודכנו ל-${ltrIsolate(`${res.room.width}×${res.room.height}`)} ס"מ`, 'success');
 }
 
-function handleAddPreset(preset, explicitPos = null) {
+function handleAddPreset(preset, explicitPos = null, rotation = 0) {
     let pos = explicitPos;
+    const rot = normalizeRotation(rotation || 0);
     if (!pos) {
         const placements = computePlacementPositions(
-            [{ width: preset.width, height: preset.height, rotation: 0 }],
+            [{ width: preset.width, height: preset.height, rotation: rot }],
             store.state.room,
             'grid',
             store.state.furniture
@@ -880,9 +1448,11 @@ function handleAddPreset(preset, explicitPos = null) {
         height: preset.height,
         x: pos.x,
         y: pos.y,
+        rotation: rot,
         color: preset.color,
         category: preset.category || '',
         shape: preset.shape || '',
+        cutout: preset.cutout ? { ...preset.cutout } : null,
         isFixed: Boolean(preset.isFixed)
     });
 
@@ -890,10 +1460,8 @@ function handleAddPreset(preset, explicitPos = null) {
         showToast(res.error, 'error', 3200);
         return;
     }
-    showToast(`נוסף "${res.item.name}"`, 'success', 1800);
-    if (window.innerWidth <= 900) {
-        setMobileSidebarOpen(false);
-    }
+    showToast(`נוסף "${res.item.name}"${res.item.isFixed ? ' (נעול)' : ''}`, 'success', 1800);
+    if (window.innerWidth <= 900) setMobileSidebarOpen(false);
 }
 
 function handleAddFurnitureSubmit(e) {
@@ -904,6 +1472,13 @@ function handleAddFurnitureSubmit(e) {
     const name = furnitureNameInput.value.trim() || 'רהיט';
     const width = Number(furnitureWidthInput.value);
     const height = Number(furnitureHeightInput.value);
+    const cutout = addCutoutEnabled
+        ? normalizeCutout({
+            corner: addCutoutCorner,
+            width: Number(addCutoutWInput.value),
+            height: Number(addCutoutHInput.value)
+        }, width, height)
+        : null;
 
     let pos;
     if (lastCanvasContextRoomPt) {
@@ -924,7 +1499,9 @@ function handleAddFurnitureSubmit(e) {
         height,
         x: pos.x,
         y: pos.y,
-        color: selectedAddColor
+        color: selectedAddColor,
+        cutout,
+        isFixed: Boolean(addIsFixedInput.checked)
     });
 
     if (!res.ok) {
@@ -934,11 +1511,8 @@ function handleAddFurnitureSubmit(e) {
 
     setInlineError(addFormError, '');
     furnitureNameInput.value = '';
-    if (viaEnter) {
-        furnitureNameInput.focus();
-    } else if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-    }
+    if (viaEnter) furnitureNameInput.focus();
+    else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     showToast(`נוסף "${res.item.name}"`, 'success', 1800);
 }
 
@@ -948,9 +1522,7 @@ function handleInspectorFieldCommit() {
 
     const nextName = inspNameInput.value.trim() || 'רהיט';
     if (selected.isFixed) {
-        if (nextName !== selected.name) {
-            store.updateFurniture(selected.id, { name: nextName });
-        }
+        if (nextName !== selected.name) store.updateFurniture(selected.id, { name: nextName });
         setInlineError(inspError, '');
         return;
     }
@@ -960,13 +1532,30 @@ function handleInspectorFieldCommit() {
     const nextX = Number(inspXInput.value);
     const nextY = Number(inspYInput.value);
     const swapped = selected.rotation === 90 || selected.rotation === 270;
+    const localW = swapped ? effH : effW;
+    const localH = swapped ? effW : effH;
+
+    let nextCutout = selected.cutout;
+    if (!inspCutoutFields.hidden) {
+        nextCutout = effectiveCutoutToLocal(
+            {
+                corner: inspCutoutCorner,
+                width: Number(inspCutoutWInput.value),
+                height: Number(inspCutoutHInput.value)
+            },
+            selected.rotation,
+            localW,
+            localH
+        );
+    }
 
     const res = store.updateFurniture(selected.id, {
         name: nextName,
-        width: swapped ? effH : effW,
-        height: swapped ? effW : effH,
+        width: localW,
+        height: localH,
         x: Number.isFinite(nextX) ? nextX : selected.x,
-        y: Number.isFinite(nextY) ? nextY : selected.y
+        y: Number.isFinite(nextY) ? nextY : selected.y,
+        cutout: nextCutout
     });
 
     if (!res.ok) {
@@ -993,6 +1582,22 @@ function handleDeleteFurniture(id) {
     }
 }
 
+function handleDeleteSelection() {
+    const grp = store.getSelectedGroup();
+    if (grp) {
+        const res = store.deleteGroup(grp.id);
+        if (res.ok) showToast(`נמחקה קבוצה "${grp.name}"`, 'info', 2000);
+        return;
+    }
+    const items = store.getSelectedItems();
+    if (items.length === 1) {
+        handleDeleteFurniture(items[0].id);
+    } else if (items.length > 1) {
+        const res = store.deleteItems(items.map(it => it.id));
+        if (res.ok) showToast(`נמחקו ${formatCount(res.count, 'פריט', 'פריטים')}`, 'info', 2000);
+    }
+}
+
 async function handleClearAllFurniture() {
     hideAllMenus();
     if (store.state.furniture.length === 0) return;
@@ -1010,6 +1615,19 @@ async function handleClearAllFurniture() {
         measurement = null;
         measurePreview = null;
         showToast(`החדר נוקה (${formatCount(res.count, 'פריט', 'פריטים')})`, 'info');
+    }
+}
+
+function handleCreateGroupFromSelection(customName = '') {
+    const ids = store.state.selectedIds;
+    if (ids.length < 2) {
+        showToast('בחר לפחות 2 פריטים (Shift+לחיצה או גרירת בחירה) כדי ליצור קבוצה', 'info', 2500);
+        return;
+    }
+    const res = store.createGroup(ids, customName);
+    if (res.ok) {
+        multiGroupNameInput.value = '';
+        showToast(`נוצרה קבוצה "${res.group.name}"`, 'success', 2000);
     }
 }
 
@@ -1031,19 +1649,46 @@ function handleClearReference() {
 
 function handleUndo() {
     const res = store.undo();
-    if (res.ok && res.label) {
-        showToast(`בוטל: ${res.label}`, 'info', 1800);
-    }
+    if (res.ok && res.label) showToast(`בוטל: ${res.label}`, 'info', 1800);
 }
 
 function handleRedo() {
     const res = store.redo();
-    if (res.ok && res.label) {
-        showToast(`בוצע מחדש: ${res.label}`, 'info', 1800);
-    }
+    if (res.ok && res.label) showToast(`בוצע מחדש: ${res.label}`, 'info', 1800);
 }
 
 function handleRotateSelected(deltaDeg = 90) {
+    if (pendingPlacePreset) {
+        pendingPlacePreset.rotation = normalizeRotation(pendingPlacePreset.rotation + deltaDeg);
+        if (cursorCm) {
+            const c = buildPlacementCandidate(pendingPlacePreset.preset, cursorCm, pendingPlacePreset.rotation, false);
+            placementPreview = { item: c.item, fits: c.fits, showDistances: true };
+            activeGuides = c.guides;
+            drawCanvasOnly();
+        }
+        return;
+    }
+    if (presetDrag && presetDrag.started) {
+        presetDrag.rotation = normalizeRotation(presetDrag.rotation + deltaDeg);
+        if (presetDrag.lastRoomPt) {
+            const c = buildPlacementCandidate(
+                presetDrag.preset,
+                presetDrag.lastRoomPt,
+                presetDrag.rotation,
+                Boolean(presetDrag.lastShiftKey)
+            );
+            placementPreview = { item: c.item, fits: c.fits, showDistances: true };
+            activeGuides = c.guides;
+            drawCanvasOnly();
+        }
+        return;
+    }
+    const grp = store.getSelectedGroup();
+    if (grp) {
+        const res = store.rotateGroup(grp.id, deltaDeg);
+        if (!res.ok && res.error) showToast(res.error, 'error');
+        return;
+    }
     const selected = store.getSelected();
     if (!selected) return;
     const res = store.rotateFurniture(selected.id, deltaDeg);
@@ -1051,10 +1696,33 @@ function handleRotateSelected(deltaDeg = 90) {
 }
 
 function handleDuplicateSelected() {
+    const grp = store.getSelectedGroup();
+    if (grp) {
+        const res = store.duplicateGroup(grp.id);
+        if (res.ok) showToast(`שוכפלה קבוצה "${res.group.name}"`, 'success', 1800);
+        return;
+    }
     const selected = store.getSelected();
     if (!selected) return;
     const res = store.duplicateFurniture(selected.id);
     if (res.ok) showToast(`שוכפל "${res.item.name}"`, 'success', 1800);
+}
+
+function handleToggleCutoutForItem(itemId) {
+    const item = store.getById(itemId);
+    if (!item) return;
+    if (item.isFixed) {
+        showToast('לא ניתן לשנות צורה של פריט נעול', 'warning', 2000);
+        return;
+    }
+    if (item.cutout) {
+        store.updateFurniture(itemId, { cutout: null });
+        showToast('הפריט הפך למלבן', 'info', 1600);
+    } else {
+        const cutout = makeDefaultCutout(item.width, item.height, 'bottom-right');
+        store.updateFurniture(itemId, { cutout });
+        showToast('נוספה שבירת פינה (צורת L) — גרור את היהלום לעריכה', 'success', 2200);
+    }
 }
 
 // Dynamic cursor helper
@@ -1065,6 +1733,15 @@ function updateCanvasCursor(handleHit = null, itemHit = null) {
     }
     if (isSpaceDown) {
         canvas.style.cursor = 'grab';
+        return;
+    }
+    if (viewMode === 'house') {
+        if (isDraggingHouseRoom) canvas.style.cursor = 'grabbing';
+        else canvas.style.cursor = houseHoveredRoomId ? 'grab' : 'default';
+        return;
+    }
+    if (pendingPlacePreset) {
+        canvas.style.cursor = 'crosshair';
         return;
     }
     if (mode === 'measure') {
@@ -1081,7 +1758,7 @@ function updateCanvasCursor(handleHit = null, itemHit = null) {
         return;
     }
     if (itemHit) {
-        canvas.style.cursor = itemHit.isFixed ? 'default' : 'grab';
+        canvas.style.cursor = store.isItemEffectivelyLocked(itemHit) ? 'default' : 'grab';
         return;
     }
     canvas.style.cursor = 'default';
@@ -1093,7 +1770,126 @@ function getCanvasLocalPos(e) {
     return { px: e.clientX - rect.left, py: e.clientY - rect.top };
 }
 
-// Multi-touch & Pointer events
+function isPointInsideStage(clientX, clientY) {
+    const r = canvasStage.getBoundingClientRect();
+    return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+}
+
+// Pointer-based drag-and-drop from preset tiles to canvas
+function createDragGhost(preset) {
+    const ghost = document.createElement('div');
+    ghost.className = 'preset-drag-ghost';
+    ghost.appendChild(createIcon(preset.icon, 16));
+    const txt = document.createElement('span');
+    txt.textContent = preset.name;
+    ghost.appendChild(txt);
+    document.body.appendChild(ghost);
+    return ghost;
+}
+
+function onPresetPointerMove(e) {
+    if (!presetDrag || e.pointerId !== presetDrag.pointerId) return;
+    const dist = Math.hypot(e.clientX - presetDrag.startX, e.clientY - presetDrag.startY);
+    const threshold = presetDrag.pointerType === 'touch' ? 10 : 6;
+
+    if (!presetDrag.started && dist >= threshold) {
+        presetDrag.started = true;
+        presetDrag.btn.dataset.suppressClick = '1';
+        document.body.classList.add('preset-dragging');
+        if (viewMode === 'house') setViewMode('room');
+        if (mode === 'measure') setMode('select');
+        clearPlacementMode();
+        if (window.innerWidth <= 900) setMobileSidebarOpen(false);
+        presetDrag.ghostEl = createDragGhost(presetDrag.preset);
+    }
+
+    if (!presetDrag.started) return;
+
+    if (isPointInsideStage(e.clientX, e.clientY)) {
+        if (presetDrag.ghostEl) presetDrag.ghostEl.style.opacity = '0';
+        const { px, py } = getCanvasLocalPos(e);
+        const roomPt = renderer.canvasPxToRoomCm(px, py);
+        presetDrag.lastRoomPt = roomPt;
+        presetDrag.lastShiftKey = e.shiftKey;
+        const cand = buildPlacementCandidate(presetDrag.preset, roomPt, presetDrag.rotation, e.shiftKey);
+        placementPreview = { item: cand.item, fits: cand.fits, showDistances: true };
+        activeGuides = cand.guides;
+        drawCanvasOnly();
+    } else {
+        presetDrag.lastRoomPt = null;
+        presetDrag.lastShiftKey = false;
+        if (presetDrag.ghostEl) {
+            presetDrag.ghostEl.style.opacity = '1';
+            presetDrag.ghostEl.style.left = `${e.clientX}px`;
+            presetDrag.ghostEl.style.top = `${e.clientY}px`;
+        }
+        if (placementPreview) {
+            placementPreview = null;
+            activeGuides = [];
+            drawCanvasOnly();
+        }
+    }
+}
+
+function cleanupPresetDrag() {
+    if (!presetDrag) return;
+    if (presetDrag.ghostEl) presetDrag.ghostEl.remove();
+    document.body.classList.remove('preset-dragging');
+    window.removeEventListener('pointermove', onPresetPointerMove);
+    window.removeEventListener('pointerup', onPresetPointerUp);
+    window.removeEventListener('pointercancel', onPresetPointerCancel);
+    presetDrag = null;
+    placementPreview = null;
+    activeGuides = [];
+    drawCanvasOnly();
+}
+
+function onPresetPointerUp(e) {
+    if (!presetDrag || e.pointerId !== presetDrag.pointerId) return;
+    const stateSnap = presetDrag;
+    const droppedInside = stateSnap.started && isPointInsideStage(e.clientX, e.clientY);
+    const { px, py } = getCanvasLocalPos(e);
+    const roomPt = renderer.canvasPxToRoomCm(px, py);
+    const cand = droppedInside
+        ? buildPlacementCandidate(stateSnap.preset, roomPt, stateSnap.rotation, e.shiftKey)
+        : null;
+
+    cleanupPresetDrag();
+
+    if (droppedInside && cand) {
+        if (!cand.fits) {
+            showToast('הפריט גדול מדי עבור החדר', 'error', 2800);
+            return;
+        }
+        handleAddPreset(stateSnap.preset, { x: cand.item.x, y: cand.item.y }, cand.item.rotation);
+    }
+}
+
+function onPresetPointerCancel(e) {
+    if (!presetDrag || e.pointerId !== presetDrag.pointerId) return;
+    cleanupPresetDrag();
+}
+
+function startPresetPointerDown(e, preset, btn) {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (presetDrag) cleanupPresetDrag();
+    presetDrag = {
+        preset,
+        btn,
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        startX: e.clientX,
+        startY: e.clientY,
+        started: false,
+        rotation: 0,
+        ghostEl: null
+    };
+    window.addEventListener('pointermove', onPresetPointerMove);
+    window.addEventListener('pointerup', onPresetPointerUp);
+    window.addEventListener('pointercancel', onPresetPointerCancel);
+}
+
+// Multi-touch & Panning
 canvasStage.addEventListener('pointerdown', (e) => {
     if (e.button === 1 || (isSpaceDown && e.button === 0)) {
         e.preventDefault();
@@ -1127,12 +1923,17 @@ function stopPanning(e) {
 canvasStage.addEventListener('pointerup', stopPanning);
 canvasStage.addEventListener('pointercancel', stopPanning);
 
-// Ctrl/Cmd + Wheel cursor-anchored zoom
+// Ctrl/Cmd + Wheel cursor-anchored zoom (zooming out past minimum enters House View)
 canvasStage.addEventListener('wheel', (e) => {
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
+    if (viewMode === 'room' && e.deltaY > 0 && zoom <= 0.44) {
+        setViewMode('house');
+        return;
+    }
     const factor = Math.exp(-e.deltaY * 0.0022);
-    setZoomAnchored(zoom * factor, e.clientX, e.clientY);
+    const base = viewMode === 'house' ? houseZoom : zoom;
+    setZoomAnchored(base * factor, e.clientX, e.clientY);
 }, { passive: false });
 
 canvas.addEventListener('pointerdown', (e) => {
@@ -1146,24 +1947,55 @@ canvas.addEventListener('pointerdown', (e) => {
     if (activePointers.size === 2) {
         isDragging = false;
         isResizing = false;
+        isDraggingHouseRoom = false;
+        marqueeActive = false;
+        marqueeRectPx = null;
         measureDownInfo = null;
         activeGuides = [];
         const pts = Array.from(activePointers.values());
         pinchState = {
             startDist: Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
-            startZoom: zoom,
-            midX: (pts[0].x + pts[1].x) / 2,
-            midY: (pts[0].y + pts[1].y) / 2,
-            scrollLeft: canvasStage.scrollLeft,
-            scrollTop: canvasStage.scrollTop
+            startZoom: viewMode === 'house' ? houseZoom : zoom
         };
         return;
     }
 
     const { px, py } = getCanvasLocalPos(e);
+
+    // Whole-House View pointerdown
+    if (viewMode === 'house') {
+        const hitRoom = renderer.hitTestHouseRoom(store.state.rooms, px, py);
+        if (hitRoom) {
+            houseSelectedRoomId = hitRoom.id;
+            store.setActiveRoom(hitRoom.id);
+            const ptCm = renderer.housePxToCm(px, py);
+            isDraggingHouseRoom = true;
+            houseDragRoomId = hitRoom.id;
+            houseDragStartSnapshot = store.captureSnapshot(`הזזת חדר "${hitRoom.name}"`);
+            houseDragOffsetCm = { x: ptCm.x - hitRoom.houseX, y: ptCm.y - hitRoom.houseY };
+            canvas.setPointerCapture(e.pointerId);
+            updateCanvasCursor();
+            drawCanvasOnly();
+        }
+        return;
+    }
+
     const roomPt = renderer.canvasPxToRoomCm(px, py);
 
-    // Measure Mode (click-vs-drag disambiguation)
+    // Click-to-place mode (e.g. clicked a locked fixture preset)
+    if (pendingPlacePreset) {
+        const cand = buildPlacementCandidate(pendingPlacePreset.preset, roomPt, pendingPlacePreset.rotation, e.shiftKey);
+        if (!cand.fits) {
+            showToast('הפריט גדול מדי עבור החדר', 'error', 2800);
+            return;
+        }
+        const preset = pendingPlacePreset.preset;
+        clearPlacementMode();
+        handleAddPreset(preset, { x: cand.item.x, y: cand.item.y }, cand.item.rotation);
+        return;
+    }
+
+    // Measure Mode
     if (mode === 'measure') {
         const hit = findFurnitureAtPoint(store.state.furniture, roomPt.x, roomPt.y);
         measureDownInfo = {
@@ -1184,17 +2016,30 @@ canvas.addEventListener('pointerdown', (e) => {
         return;
     }
 
-    // Select Mode: check resize / rotate handles first!
+    // Select Mode: check resize / cutout / rotate / group-rotate handles first!
     const handleHit = renderer.hitTestSelectionHandle(store.state, px, py);
     if (handleHit) {
+        if (handleHit.type === 'group-rotate') {
+            handleRotateSelected(e.shiftKey ? -90 : 90);
+            return;
+        }
         const selected = store.getSelected();
         if (selected && !selected.isFixed) {
             if (handleHit.type === 'rotate') {
                 handleRotateSelected(e.shiftKey ? -90 : 90);
                 return;
             }
+            if (handleHit.type === 'cutout') {
+                isResizing = true;
+                resizingMode = 'cutout';
+                dragStartSnapshot = store.captureSnapshot('עריכת שבירת פינה');
+                canvas.style.cursor = handleHit.cursor;
+                canvas.setPointerCapture(e.pointerId);
+                return;
+            }
             if (handleHit.type === 'resize') {
                 isResizing = true;
+                resizingMode = 'resize';
                 activeResizeHandle = handleHit.handle;
                 dragStartSnapshot = store.captureSnapshot('שינוי גודל');
                 canvas.style.cursor = handleHit.cursor;
@@ -1206,21 +2051,53 @@ canvas.addEventListener('pointerdown', (e) => {
 
     const hit = findFurnitureAtPoint(store.state.furniture, roomPt.x, roomPt.y);
     if (hit) {
-        store.select(hit.id);
-        if (hit.isFixed) {
+        // Multi-select toggle with Shift / Ctrl / Cmd
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+            store.toggleSelectItem(hit.id);
+            return;
+        }
+
+        // Determine whether to drag single item, whole group, or multi-selection
+        let dragTargets = [hit];
+        let nextDragMode = 'single';
+
+        if (hit.groupId && store.state.selectedId !== hit.id) {
+            store.selectGroup(hit.groupId);
+            dragTargets = store.getGroupMembers(hit.groupId);
+            nextDragMode = 'group';
+        } else if (store.state.selectedIds.length > 1 && store.state.selectedIds.includes(hit.id) && !store.state.selectedGroupId) {
+            dragTargets = store.getSelectedItems();
+            nextDragMode = 'group';
+        } else {
+            store.select(hit.id);
+        }
+
+        const anyLocked = dragTargets.some(it => store.isItemEffectivelyLocked(it));
+        if (anyLocked && !e.altKey) {
             pendingLockedHitId = hit.id;
             pendingLockedStartPx = { x: e.clientX, y: e.clientY };
             lockedDragNotified = false;
             return;
         }
+
+        dragAllowFixed = anyLocked && e.altKey;
         isDragging = true;
-        dragStartSnapshot = store.captureSnapshot('הזזת פריט');
+        dragMode = nextDragMode;
+        dragGroupIds = dragTargets.map(it => it.id);
+        dragStartRoomPt = roomPt;
+        dragStartPosMap = new Map(dragTargets.map(it => [it.id, { x: it.x, y: it.y }]));
+        dragStartSnapshot = store.captureSnapshot(nextDragMode === 'group' ? 'הזזת קבוצה' : 'הזזת פריט');
         dragOffsetCm = { x: roomPt.x - hit.x, y: roomPt.y - hit.y };
         canvas.setPointerCapture(e.pointerId);
         updateCanvasCursor();
-    } else {
-        store.select(null);
+        return;
     }
+
+    // Empty canvas click starts marquee rubber-band selection
+    marqueeActive = true;
+    marqueeStartPx = { x: px, y: py };
+    marqueeRectPx = null;
+    canvas.setPointerCapture(e.pointerId);
 });
 
 canvas.addEventListener('pointermove', (e) => {
@@ -1228,7 +2105,6 @@ canvas.addEventListener('pointermove', (e) => {
         activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // Two-finger pinch zoom & pan
     if (pinchState && activePointers.size >= 2) {
         const pts = Array.from(activePointers.values());
         const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
@@ -1240,6 +2116,39 @@ canvas.addEventListener('pointermove', (e) => {
     }
 
     const { px, py } = getCanvasLocalPos(e);
+
+    // House View move
+    if (viewMode === 'house') {
+        const ptCm = renderer.housePxToCm(px, py);
+        cursorCoordsValEl.textContent = `${Math.round(ptCm.x)}, ${Math.round(ptCm.y)}`;
+        if (isDraggingHouseRoom && houseDragRoomId) {
+            const moving = store.getRoomById(houseDragRoomId);
+            if (!moving) return;
+            const snapped = computeSnappedRoomPosition(
+                ptCm.x - houseDragOffsetCm.x,
+                ptCm.y - houseDragOffsetCm.y,
+                moving,
+                store.state.rooms,
+                {
+                    snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
+                    gridSnapCm: 10,
+                    snapThresholdCm: Math.max(15, computePixelSnapThreshold(renderer.houseMetrics.scale) * 2)
+                }
+            );
+            activeGuides = snapped.guides;
+            store.moveRoomTransient(houseDragRoomId, snapped.x, snapped.y);
+            return;
+        }
+        const hitRoom = renderer.hitTestHouseRoom(store.state.rooms, px, py);
+        const nextHover = hitRoom ? hitRoom.id : null;
+        if (nextHover !== houseHoveredRoomId) {
+            houseHoveredRoomId = nextHover;
+            updateCanvasCursor();
+            drawCanvasOnly();
+        }
+        return;
+    }
+
     const roomPt = renderer.canvasPxToRoomCm(px, py);
     const insideRoom = roomPt.x >= 0 && roomPt.x <= store.state.room.width &&
         roomPt.y >= 0 && roomPt.y <= store.state.room.height;
@@ -1247,17 +2156,33 @@ canvas.addEventListener('pointermove', (e) => {
     cursorCm = insideRoom ? { x: round1(roomPt.x), y: round1(roomPt.y) } : null;
     cursorCoordsValEl.textContent = insideRoom ? `${Math.round(roomPt.x)}, ${Math.round(roomPt.y)}` : '—';
 
-    // Gentle hint when user tries dragging a locked item
+    // Gentle hint when user tries regular drag on locked item
     if (pendingLockedHitId && pendingLockedStartPx && !lockedDragNotified) {
         if (Math.hypot(e.clientX - pendingLockedStartPx.x, e.clientY - pendingLockedStartPx.y) > 6) {
             lockedDragNotified = true;
-            showToast('הפריט נעול — בטל נעילה עם Ctrl+L', 'warning', 2200);
+            showToast('הפריט נעול — בטל נעילה עם Ctrl+L או גרור עם Alt', 'warning', 2500);
         }
+    }
+
+    // Placement mode preview
+    if (pendingPlacePreset) {
+        const cand = buildPlacementCandidate(pendingPlacePreset.preset, roomPt, pendingPlacePreset.rotation, e.shiftKey);
+        placementPreview = { item: cand.item, fits: cand.fits, showDistances: true };
+        activeGuides = cand.guides;
+        drawCanvasOnly();
+        return;
+    }
+
+    // Marquee drag
+    if (marqueeActive && marqueeStartPx) {
+        marqueeRectPx = { x1: marqueeStartPx.x, y1: marqueeStartPx.y, x2: px, y2: py };
+        drawCanvasOnly();
+        return;
     }
 
     const thresholdCm = computePixelSnapThreshold(renderer.metrics.scale);
 
-    // Measure Mode move
+    // Measure Mode
     if (mode === 'measure') {
         if (measureDownInfo && measureDownInfo.pointerId === e.pointerId) {
             const movedPx = Math.hypot(e.clientX - measureDownInfo.startClientX, e.clientY - measureDownInfo.startClientY);
@@ -1278,7 +2203,6 @@ canvas.addEventListener('pointermove', (e) => {
             }
         }
 
-        // Hover preview when first furniture item is selected
         const hit = findFurnitureAtPoint(store.state.furniture, roomPt.x, roomPt.y);
         hoveredId = hit ? hit.id : null;
         if (measurement?.type === 'furniture' && measurement.firstId && !measurement.secondId) {
@@ -1297,7 +2221,27 @@ canvas.addEventListener('pointermove', (e) => {
         return;
     }
 
-    // Resizing selected furniture via 8 handles
+    // Cutout diamond handle drag
+    if (isResizing && resizingMode === 'cutout' && store.state.selectedId) {
+        const selected = store.getSelected();
+        if (!selected) return;
+        const res = computeResizedCutout(
+            selected,
+            roomPt,
+            store.state.room,
+            store.state.furniture,
+            {
+                snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
+                gridSnapCm: store.state.settings.gridSnapCm,
+                snapThresholdCm: thresholdCm
+            }
+        );
+        activeGuides = res.guides;
+        store.resizeCutoutTransient(selected.id, res.cutout);
+        return;
+    }
+
+    // Outer 8-handle resize drag
     if (isResizing && activeResizeHandle && store.state.selectedId) {
         const selected = store.getSelected();
         if (!selected) return;
@@ -1323,7 +2267,31 @@ canvas.addEventListener('pointermove', (e) => {
         return;
     }
 
-    // Dragging selected furniture
+    // Group / multi-item rigid drag
+    if (isDragging && dragMode === 'group' && dragGroupIds.length > 0 && dragStartPosMap) {
+        const rawDx = roomPt.x - dragStartRoomPt.x;
+        const rawDy = roomPt.y - dragStartRoomPt.y;
+        const baseItems = store.state.furniture
+            .filter(f => dragStartPosMap.has(f.id))
+            .map(f => ({ ...f, ...dragStartPosMap.get(f.id) }));
+        const snapped = computeGroupSnappedDelta(
+            baseItems,
+            rawDx,
+            rawDy,
+            store.state.furniture,
+            store.state.room,
+            {
+                snapEnabled: store.state.settings.snapEnabled && !e.shiftKey,
+                gridSnapCm: store.state.settings.gridSnapCm,
+                snapThresholdCm: thresholdCm
+            }
+        );
+        activeGuides = snapped.guides;
+        store.moveItemsTransient(dragGroupIds, snapped.dx, snapped.dy, dragStartPosMap, { allowFixed: dragAllowFixed });
+        return;
+    }
+
+    // Single-item drag
     if (isDragging && store.state.selectedId) {
         const selected = store.getSelected();
         if (!selected) return;
@@ -1342,7 +2310,7 @@ canvas.addEventListener('pointermove', (e) => {
             }
         );
         activeGuides = snapped.guides;
-        store.moveFurnitureTransient(selected.id, snapped.x, snapped.y);
+        store.moveFurnitureTransient(selected.id, snapped.x, snapped.y, { allowFixed: dragAllowFixed });
         return;
     }
 
@@ -1356,20 +2324,51 @@ canvas.addEventListener('pointermove', (e) => {
 
 function finishPointerInteraction(e) {
     activePointers.delete(e.pointerId);
-    if (activePointers.size < 2) {
-        pinchState = null;
-    }
+    if (activePointers.size < 2) pinchState = null;
 
     pendingLockedHitId = null;
     pendingLockedStartPx = null;
     lockedDragNotified = false;
 
+    if (isDraggingHouseRoom) {
+        const id = houseDragRoomId;
+        const snap = houseDragStartSnapshot;
+        isDraggingHouseRoom = false;
+        houseDragRoomId = null;
+        houseDragStartSnapshot = null;
+        activeGuides = [];
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (id && snap) store.commitRoomMove(id, snap);
+        updateCanvasCursor();
+        drawCanvasOnly();
+        return;
+    }
+
+    if (marqueeActive) {
+        marqueeActive = false;
+        const r = marqueeRectPx;
+        marqueeRectPx = null;
+        marqueeStartPx = null;
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (r && (Math.abs(r.x2 - r.x1) > 5 || Math.abs(r.y2 - r.y1) > 5)) {
+            const p1 = renderer.canvasPxToRoomCm(Math.min(r.x1, r.x2), Math.min(r.y1, r.y2));
+            const p2 = renderer.canvasPxToRoomCm(Math.max(r.x1, r.x2), Math.max(r.y1, r.y2));
+            const selRect = { left: p1.x, top: p1.y, right: p2.x, bottom: p2.y };
+            const hitIds = store.state.furniture
+                .filter(item => itemIntersectsRect(item, selRect))
+                .map(item => item.id);
+            store.selectMultiple(hitIds);
+        } else {
+            store.select(null);
+        }
+        drawCanvasOnly();
+        return;
+    }
+
     if (measureDownInfo && measureDownInfo.pointerId === e.pointerId) {
         const info = measureDownInfo;
         measureDownInfo = null;
-        if (canvas.hasPointerCapture(e.pointerId)) {
-            canvas.releasePointerCapture(e.pointerId);
-        }
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
         if (!info.dragged) {
             if (info.hitId) {
                 if (measurement?.type === 'furniture' && measurement.firstId && !measurement.secondId && measurement.firstId !== info.hitId) {
@@ -1379,7 +2378,6 @@ function finishPointerInteraction(e) {
                     measurement = { type: 'furniture', firstId: info.hitId, secondId: null };
                 }
             } else {
-                // Click on empty space clears active measurement!
                 measurement = null;
                 measurePreview = null;
             }
@@ -1391,14 +2389,14 @@ function finishPointerInteraction(e) {
 
     if (isResizing) {
         const id = store.state.selectedId;
+        const rMode = resizingMode;
         isResizing = false;
+        resizingMode = null;
         activeResizeHandle = null;
         activeGuides = [];
-        if (canvas.hasPointerCapture(e.pointerId)) {
-            canvas.releasePointerCapture(e.pointerId);
-        }
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
         if (id && dragStartSnapshot) {
-            store.commitFurnitureTransform(id, dragStartSnapshot, 'שינוי גודל');
+            store.commitFurnitureTransform(id, dragStartSnapshot, rMode === 'cutout' ? 'עריכת שבירת פינה' : 'שינוי גודל');
         }
         dragStartSnapshot = null;
         updateCanvasCursor();
@@ -1407,14 +2405,22 @@ function finishPointerInteraction(e) {
     }
 
     if (isDragging) {
-        const id = store.state.selectedId;
+        const dMode = dragMode;
+        const dIds = dragGroupIds;
+        const singleId = store.state.selectedId;
         isDragging = false;
+        dragAllowFixed = false;
+        dragMode = 'single';
+        dragGroupIds = [];
+        dragStartPosMap = null;
         activeGuides = [];
-        if (canvas.hasPointerCapture(e.pointerId)) {
-            canvas.releasePointerCapture(e.pointerId);
-        }
-        if (id && dragStartSnapshot) {
-            store.commitFurnitureTransform(id, dragStartSnapshot, 'הזזת פריט');
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (dragStartSnapshot) {
+            if (dMode === 'group' && dIds.length > 0) {
+                store.commitItemsTransform(dIds, dragStartSnapshot, 'הזזת קבוצה');
+            } else if (singleId) {
+                store.commitFurnitureTransform(singleId, dragStartSnapshot, 'הזזת פריט');
+            }
         }
         dragStartSnapshot = null;
         updateCanvasCursor();
@@ -1427,31 +2433,46 @@ canvas.addEventListener('pointercancel', finishPointerInteraction);
 canvas.addEventListener('pointerleave', () => {
     cursorCm = null;
     cursorCoordsValEl.textContent = '—';
-    if (!isDragging && !isResizing) {
+    if (!isDragging && !isResizing && !pendingPlacePreset) {
         hoveredId = null;
+        houseHoveredRoomId = null;
         if (mode === 'measure') measurePreview = null;
     }
     drawCanvasOnly();
 });
 
 canvas.addEventListener('dblclick', (e) => {
-    if (mode !== 'select') return;
     const { px, py } = getCanvasLocalPos(e);
+    if (viewMode === 'house') {
+        const hitRoom = renderer.hitTestHouseRoom(store.state.rooms, px, py);
+        if (hitRoom) {
+            store.setActiveRoom(hitRoom.id);
+            setViewMode('room');
+        }
+        return;
+    }
+    if (mode !== 'select' || pendingPlacePreset) return;
     const roomPt = renderer.canvasPxToRoomCm(px, py);
     const hit = findFurnitureAtPoint(store.state.furniture, roomPt.x, roomPt.y);
-    if (hit) {
+    if (!hit) return;
+
+    // Double-clicking a member of a selected group drills into that individual item
+    if (hit.groupId && store.state.selectedGroupId === hit.groupId) {
         store.select(hit.id);
-        openEditModal(hit.id);
+        return;
     }
+    store.select(hit.id);
+    openEditModal(hit.id);
 });
 
 canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    if (viewMode === 'house') return;
     const { px, py } = getCanvasLocalPos(e);
     const roomPt = renderer.canvasPxToRoomCm(px, py);
     const hit = findFurnitureAtPoint(store.state.furniture, roomPt.x, roomPt.y);
     if (hit) {
-        store.select(hit.id);
+        if (!store.state.selectedIds.includes(hit.id)) store.select(hit.id);
         openFurnitureContextMenu(e.clientX, e.clientY, hit.id);
     } else {
         const clamped = {
@@ -1497,9 +2518,7 @@ jsonImportInput.addEventListener('change', (e) => {
                 return;
             }
             store.loadProjectData(validated.data);
-            if (validated.data.backgroundImageDataUrl) {
-                hydrateBackgroundImage(validated.data.backgroundImageDataUrl);
-            }
+            hydrateAllRoomImages();
             showToast('הפרויקט נטען בהצלחה', 'success');
         } catch {
             showToast('שגיאה בקריאת קובץ JSON', 'error');
@@ -1522,6 +2541,20 @@ bulkFileInput.addEventListener('change', (e) => {
 });
 
 // Wire controls
+roomSwitcherTrigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    renderHouseUI();
+    togglePopover(roomSwitcherPopover, roomSwitcherTrigger);
+});
+switcherHouseViewBtn.addEventListener('click', () => {
+    hideAllMenus();
+    setViewMode('house');
+});
+switcherAddRoomBtn.addEventListener('click', () => openRoomModal('create'));
+backToRoomBtn.addEventListener('click', () => setViewMode('room'));
+houseAddCustomRoomBtn.addEventListener('click', () => openRoomModal('create'));
+houseViewToggleBtn.addEventListener('click', () => setViewMode(viewMode === 'house' ? 'room' : 'house'));
+
 roomSizeTrigger.addEventListener('click', (e) => {
     e.stopPropagation();
     togglePopover(roomSizePopover, roomSizeTrigger);
@@ -1539,6 +2572,7 @@ updateRoomBtn.addEventListener('click', handleUpdateRoom);
 modeSelectBtn.addEventListener('click', () => setMode('select'));
 modeMeasureBtn.addEventListener('click', () => setMode('measure'));
 exitMeasureBtn.addEventListener('click', () => setMode('select'));
+cancelPlacementBtn.addEventListener('click', clearPlacementMode);
 undoBtn.addEventListener('click', handleUndo);
 redoBtn.addEventListener('click', handleRedo);
 
@@ -1593,9 +2627,11 @@ importJsonBtn.addEventListener('click', () => {
 });
 clearAllMenuBtn.addEventListener('click', handleClearAllFurniture);
 layersClearAllBtn.addEventListener('click', handleClearAllFurniture);
+layersGroupBtn.addEventListener('click', () => handleCreateGroupFromSelection());
 
 exportPngBtn.addEventListener('click', () => {
-    renderer.exportPng(store.state);
+    if (viewMode === 'house') renderer.exportHousePng(store.state);
+    else renderer.exportPng(store.state);
     showToast('תמונת PNG יוצאה בהצלחה', 'success', 2000);
 });
 helpBtn.addEventListener('click', () => openModal(helpModal));
@@ -1606,14 +2642,44 @@ mobileSidebarToggle.addEventListener('click', () => {
 sidebarBackdrop.addEventListener('click', () => setMobileSidebarOpen(false));
 
 // Zoom HUD
-zoomOutBtn.addEventListener('click', () => setZoomAnchored(zoom / 1.18));
-zoomInBtn.addEventListener('click', () => setZoomAnchored(zoom * 1.18));
-zoomFitBtn.addEventListener('click', () => { zoom = 1; resizeAndRender(); });
-zoomResetFitBtn.addEventListener('click', () => { zoom = 1; resizeAndRender(); });
+zoomOutBtn.addEventListener('click', () => {
+    if (viewMode === 'room' && zoom <= 0.45) {
+        setViewMode('house');
+        return;
+    }
+    const base = viewMode === 'house' ? houseZoom : zoom;
+    setZoomAnchored(base / 1.18);
+});
+zoomInBtn.addEventListener('click', () => {
+    const base = viewMode === 'house' ? houseZoom : zoom;
+    setZoomAnchored(base * 1.18);
+});
+zoomFitBtn.addEventListener('click', () => {
+    if (viewMode === 'house') houseZoom = 1;
+    else zoom = 1;
+    resizeAndRender();
+});
+zoomResetFitBtn.addEventListener('click', () => {
+    if (viewMode === 'house') houseZoom = 1;
+    else zoom = 1;
+    resizeAndRender();
+});
 
 // Sidebar Tabs & Add Form
 tabPresetsBtn.addEventListener('click', () => switchAddTab('presets'));
 tabCustomBtn.addEventListener('click', () => switchAddTab('custom'));
+
+addShapeRectBtn.addEventListener('click', () => {
+    addCutoutEnabled = false;
+    setShapeToggleState(addShapeRectBtn, addShapeLBtn, addCutoutFields, false);
+});
+addShapeLBtn.addEventListener('click', () => {
+    addCutoutEnabled = true;
+    const def = makeDefaultCutout(Number(furnitureWidthInput.value), Number(furnitureHeightInput.value), addCutoutCorner);
+    addCutoutWInput.value = String(def.width);
+    addCutoutHInput.value = String(def.height);
+    setShapeToggleState(addShapeRectBtn, addShapeLBtn, addCutoutFields, true);
+});
 
 for (const input of [furnitureNameInput, furnitureWidthInput, furnitureHeightInput]) {
     input.addEventListener('keydown', (e) => {
@@ -1626,15 +2692,39 @@ furnitureColorInput.addEventListener('input', () => {
     setActiveSwatch(colorSwatchesEl, selectedAddColor);
 });
 
-// Inspector wiring
+// Single Inspector wiring
 inspectorCloseBtn.addEventListener('click', () => store.select(null));
+inspSelectGroupBtn.addEventListener('click', () => {
+    const sel = store.getSelected();
+    if (sel?.groupId) store.selectGroup(sel.groupId);
+});
+inspRemoveFromGroupBtn.addEventListener('click', () => {
+    const sel = store.getSelected();
+    if (sel?.groupId) {
+        store.removeItemFromGroup(sel.id);
+        showToast('הפריט הוצא מהקבוצה', 'info', 1600);
+    }
+});
 inspectorForm.addEventListener('submit', (e) => {
     e.preventDefault();
     handleInspectorFieldCommit();
 });
-for (const input of [inspNameInput, inspWidthInput, inspHeightInput, inspXInput, inspYInput]) {
+for (const input of [inspNameInput, inspWidthInput, inspHeightInput, inspXInput, inspYInput, inspCutoutWInput, inspCutoutHInput]) {
     input.addEventListener('change', handleInspectorFieldCommit);
 }
+inspShapeRectBtn.addEventListener('click', () => {
+    const sel = store.getSelected();
+    if (!sel || sel.isFixed || !sel.cutout) return;
+    store.updateFurniture(sel.id, { cutout: null });
+});
+inspShapeLBtn.addEventListener('click', () => {
+    const sel = store.getSelected();
+    if (!sel || sel.isFixed || sel.cutout) return;
+    const eff = getEffectiveSize(sel);
+    const effCut = makeDefaultCutout(eff.width, eff.height, inspCutoutCorner);
+    const localCut = effectiveCutoutToLocal(effCut, sel.rotation, sel.width, sel.height);
+    store.updateFurniture(sel.id, { cutout: localCut });
+});
 inspColorInput.addEventListener('input', () => {
     const sel = store.getSelected();
     if (!sel) return;
@@ -1657,9 +2747,65 @@ inspForwardBtn.addEventListener('click', () => { const s = store.getSelected(); 
 inspBackwardBtn.addEventListener('click', () => { const s = store.getSelected(); if (s) store.sendBackward(s.id); });
 inspBackBtn.addEventListener('click', () => { const s = store.getSelected(); if (s) store.sendToBack(s.id); });
 
-// Edit & Bulk modals
+// Group Inspector wiring
+groupInspCloseBtn.addEventListener('click', () => store.select(null));
+groupInspNameInput.addEventListener('change', () => {
+    const grp = store.getSelectedGroup();
+    if (grp) store.renameGroup(grp.id, groupInspNameInput.value);
+});
+groupRotateCcwBtn.addEventListener('click', () => handleRotateSelected(-90));
+groupRotateCwBtn.addEventListener('click', () => handleRotateSelected(90));
+groupLockBtn.addEventListener('click', () => {
+    const grp = store.getSelectedGroup();
+    if (grp) store.toggleGroupLock(grp.id);
+});
+groupDuplicateBtn.addEventListener('click', handleDuplicateSelected);
+groupUngroupBtn.addEventListener('click', () => {
+    const grp = store.getSelectedGroup();
+    if (grp) {
+        store.ungroup(grp.id);
+        showToast('הקבוצה פורקה', 'info', 1800);
+    }
+});
+groupFrontBtn.addEventListener('click', () => { const g = store.getSelectedGroup(); if (g) store.reorderGroupZOrder(g.id, 'front'); });
+groupForwardBtn.addEventListener('click', () => { const g = store.getSelectedGroup(); if (g) store.reorderGroupZOrder(g.id, 'forward'); });
+groupBackwardBtn.addEventListener('click', () => { const g = store.getSelectedGroup(); if (g) store.reorderGroupZOrder(g.id, 'backward'); });
+groupBackBtn.addEventListener('click', () => { const g = store.getSelectedGroup(); if (g) store.reorderGroupZOrder(g.id, 'back'); });
+groupDeleteBtn.addEventListener('click', () => {
+    const grp = store.getSelectedGroup();
+    if (grp) {
+        const res = store.deleteGroup(grp.id);
+        if (res.ok) showToast(`נמחקה קבוצה "${grp.name}"`, 'info', 2000);
+    }
+});
+
+// Multi-Selection Inspector wiring
+multiInspCloseBtn.addEventListener('click', () => store.select(null));
+multiGroupBtn.addEventListener('click', () => handleCreateGroupFromSelection(multiGroupNameInput.value));
+multiLockAllBtn.addEventListener('click', () => {
+    const res = store.setMultipleLock(store.state.selectedIds, true);
+    if (res.ok) showToast(`ננעלו ${formatCount(res.count, 'פריט', 'פריטים')}`, 'info', 1800);
+});
+multiUnlockAllBtn.addEventListener('click', () => {
+    const res = store.setMultipleLock(store.state.selectedIds, false);
+    if (res.ok) showToast(`שוחררו ${formatCount(res.count, 'פריט', 'פריטים')}`, 'info', 1800);
+});
+multiDeleteBtn.addEventListener('click', handleDeleteSelection);
+
+// Edit, Room & Bulk modals
+editShapeRectBtn.addEventListener('click', () => {
+    editCutoutEnabled = false;
+    setShapeToggleState(editShapeRectBtn, editShapeLBtn, editCutoutFields, false);
+});
+editShapeLBtn.addEventListener('click', () => {
+    editCutoutEnabled = true;
+    setShapeToggleState(editShapeRectBtn, editShapeLBtn, editCutoutFields, true);
+});
 editForm.addEventListener('submit', handleSaveEdit);
 editColorInput.addEventListener('input', () => setActiveSwatch(editColorSwatchesEl, editColorInput.value));
+
+roomModalForm.addEventListener('submit', handleRoomModalSubmit);
+
 bulkSampleBtn.addEventListener('click', () => {
     bulkTextarea.value = BULK_SAMPLE_TEXT;
     updateBulkPreview();
@@ -1674,11 +2820,13 @@ furnitureContextMenu.addEventListener('click', (e) => {
     if (!btn || btn.disabled || !contextTargetId) return;
     const action = btn.dataset.ctx;
     const id = contextTargetId;
+    const item = store.getById(id);
     hideAllMenus();
 
     switch (action) {
         case 'lock': store.toggleLock(id); break;
         case 'edit': openEditModal(id); break;
+        case 'toggle-cutout': handleToggleCutoutForItem(id); break;
         case 'duplicate': {
             const res = store.duplicateFurniture(id);
             if (res.ok) showToast(`שוכפל "${res.item.name}"`, 'success', 1800);
@@ -1689,6 +2837,20 @@ furnitureContextMenu.addEventListener('click', (e) => {
             if (!res.ok && res.error) showToast(res.error, 'error');
             break;
         }
+        case 'group': handleCreateGroupFromSelection(); break;
+        case 'select-group': if (item?.groupId) store.selectGroup(item.groupId); break;
+        case 'remove-from-group':
+            if (item?.groupId) {
+                store.removeItemFromGroup(id);
+                showToast('הפריט הוצא מהקבוצה', 'info', 1600);
+            }
+            break;
+        case 'ungroup':
+            if (item?.groupId) {
+                store.ungroup(item.groupId);
+                showToast('הקבוצה פורקה', 'info', 1800);
+            }
+            break;
         case 'front': store.bringToFront(id); break;
         case 'forward': store.bringForward(id); break;
         case 'backward': store.sendBackward(id); break;
@@ -1712,6 +2874,8 @@ canvasContextMenu.addEventListener('click', (e) => {
             if (window.innerWidth <= 900) setMobileSidebarOpen(true);
             break;
         case 'bulk': openBulkModal(); break;
+        case 'select-all': store.selectAll(); break;
+        case 'house-view': setViewMode('house'); break;
         case 'save-ref': handleSaveReference(); break;
         case 'upload-bg': imageUploadInput.click(); break;
         case 'clear-ref': handleClearReference(); break;
@@ -1751,20 +2915,28 @@ window.addEventListener('click', (e) => {
     const insideMenuOrPopover =
         furnitureContextMenu.contains(e.target) ||
         canvasContextMenu.contains(e.target) ||
+        roomSwitcherPopover.contains(e.target) ||
+        roomSwitcherTrigger.contains(e.target) ||
         roomSizePopover.contains(e.target) ||
         roomSizeTrigger.contains(e.target) ||
         refPopover.contains(e.target) ||
         refMenuBtn.contains(e.target) ||
         projectPopover.contains(e.target) ||
         projectMenuBtn.contains(e.target);
-    if (!insideMenuOrPopover) {
-        hideAllMenus();
-    }
+    if (!insideMenuOrPopover) hideAllMenus();
 });
 
 // Layout-independent keyboard shortcuts (e.code)
 document.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
+        if (presetDrag) {
+            cleanupPresetDrag();
+            return;
+        }
+        if (pendingPlacePreset) {
+            clearPlacementMode();
+            return;
+        }
         if (document.getElementById('confirmModal').classList.contains('open')) {
             resolvePendingConfirm(false);
             return;
@@ -1777,6 +2949,7 @@ document.addEventListener('keydown', (e) => {
         }
         if (furnitureContextMenu.classList.contains('open') ||
             canvasContextMenu.classList.contains('open') ||
+            roomSwitcherPopover.classList.contains('open') ||
             roomSizePopover.classList.contains('open') ||
             refPopover.classList.contains('open') ||
             projectPopover.classList.contains('open')) {
@@ -1785,6 +2958,10 @@ document.addEventListener('keydown', (e) => {
         }
         if (sidebar.classList.contains('mobile-open')) {
             setMobileSidebarOpen(false);
+            return;
+        }
+        if (viewMode === 'house') {
+            setViewMode('room');
             return;
         }
         if (mode === 'measure') {
@@ -1798,7 +2975,7 @@ document.addEventListener('keydown', (e) => {
             }
             return;
         }
-        if (store.state.selectedId) {
+        if (store.state.selectedIds.length > 0 || store.state.selectedGroupId) {
             store.select(null);
         }
         return;
@@ -1820,7 +2997,7 @@ document.addEventListener('keydown', (e) => {
 
     if (mod && e.code === 'KeyS') {
         e.preventDefault();
-        handleSaveReference();
+        if (viewMode === 'room') handleSaveReference();
         return;
     }
 
@@ -1839,25 +3016,77 @@ document.addEventListener('keydown', (e) => {
 
     if (isTyping) return;
 
-    // Zoom shortcuts
-    if (e.code === 'Digit0' && (!mod || mod)) {
+    // Whole-house overview toggle (H or Shift+0)
+    if ((e.code === 'KeyH' && !mod) || (e.code === 'Digit0' && e.shiftKey)) {
         e.preventDefault();
-        zoom = 1;
+        setViewMode(viewMode === 'house' ? 'room' : 'house');
+        return;
+    }
+
+    // Zoom shortcuts
+    if (e.code === 'Digit0' && !e.shiftKey) {
+        e.preventDefault();
+        if (viewMode === 'house') houseZoom = 1;
+        else zoom = 1;
         resizeAndRender();
         return;
     }
     if ((e.code === 'Equal' || e.code === 'NumpadAdd') && !e.altKey) {
         e.preventDefault();
-        setZoomAnchored(zoom * 1.18);
+        const base = viewMode === 'house' ? houseZoom : zoom;
+        setZoomAnchored(base * 1.18);
         return;
     }
     if ((e.code === 'Minus' || e.code === 'NumpadSubtract') && !e.altKey) {
         e.preventDefault();
-        setZoomAnchored(zoom / 1.18);
+        if (viewMode === 'room' && zoom <= 0.45) {
+            setViewMode('house');
+            return;
+        }
+        const base = viewMode === 'house' ? houseZoom : zoom;
+        setZoomAnchored(base / 1.18);
         return;
     }
 
-    // Tab cycles through furniture selection when inside workspace
+    if (viewMode === 'house') {
+        if (e.code === 'Enter' && houseSelectedRoomId) {
+            e.preventDefault();
+            store.setActiveRoom(houseSelectedRoomId);
+            setViewMode('room');
+        }
+        return;
+    }
+
+    // Select all
+    if (mod && e.code === 'KeyA') {
+        e.preventDefault();
+        store.selectAll();
+        return;
+    }
+
+    // Group / Ungroup
+    if (mod && e.code === 'KeyG') {
+        e.preventDefault();
+        if (e.shiftKey) {
+            const grp = store.getSelectedGroup();
+            if (grp) {
+                store.ungroup(grp.id);
+                showToast('הקבוצה פורקה', 'info', 1800);
+            }
+        } else {
+            handleCreateGroupFromSelection();
+        }
+        return;
+    }
+
+    // Rotate active placement preview or preset drag
+    if (e.code === 'KeyR' && !mod && (pendingPlacePreset || presetDrag?.started)) {
+        e.preventDefault();
+        handleRotateSelected(e.shiftKey ? -90 : 90);
+        return;
+    }
+
+    // Tab cycles through furniture selection
     if (e.code === 'Tab' && store.state.furniture.length > 0 && document.activeElement === document.body) {
         e.preventDefault();
         const arr = store.state.furniture;
@@ -1871,6 +3100,19 @@ document.addEventListener('keydown', (e) => {
 
     if (mod && e.code === 'KeyL') {
         e.preventDefault();
+        const grp = store.getSelectedGroup();
+        if (grp) {
+            const res = store.toggleGroupLock(grp.id);
+            if (res.ok) showToast(res.isLocked ? 'הקבוצה ננעלה' : 'נעילת הקבוצה בוטלה', 'info', 1600);
+            return;
+        }
+        const items = store.getSelectedItems();
+        if (items.length > 1) {
+            const allLocked = items.every(it => it.isFixed);
+            const res = store.setMultipleLock(items.map(it => it.id), !allLocked);
+            if (res.ok) showToast(!allLocked ? 'הפריטים ננעלו' : 'הנעילה בוטלה', 'info', 1600);
+            return;
+        }
         const sel = store.getSelected();
         if (sel) {
             const res = store.toggleLock(sel.id);
@@ -1887,15 +3129,17 @@ document.addEventListener('keydown', (e) => {
 
     if (mod && e.code === 'BracketRight') {
         e.preventDefault();
-        const sel = store.getSelected();
-        if (sel) store.bringForward(sel.id);
+        const grp = store.getSelectedGroup();
+        if (grp) store.reorderGroupZOrder(grp.id, 'forward');
+        else if (store.getSelected()) store.bringForward(store.getSelected().id);
         return;
     }
 
     if (mod && e.code === 'BracketLeft') {
         e.preventDefault();
-        const sel = store.getSelected();
-        if (sel) store.sendBackward(sel.id);
+        const grp = store.getSelectedGroup();
+        if (grp) store.reorderGroupZOrder(grp.id, 'backward');
+        else if (store.getSelected()) store.sendBackward(store.getSelected().id);
         return;
     }
 
@@ -1905,8 +3149,8 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
-    const selected = store.getSelected();
-    if (!selected) return;
+    const selectedItems = store.getSelectedItems();
+    if (selectedItems.length === 0) return;
 
     if (e.code === 'KeyR' && !mod) {
         e.preventDefault();
@@ -1916,7 +3160,7 @@ document.addEventListener('keydown', (e) => {
 
     if (e.code === 'Delete' || e.code === 'Backspace') {
         e.preventDefault();
-        handleDeleteFurniture(selected.id);
+        handleDeleteSelection();
         return;
     }
 
@@ -1930,7 +3174,7 @@ document.addEventListener('keydown', (e) => {
 
     if (dx !== 0 || dy !== 0) {
         e.preventDefault();
-        const res = store.nudgeFurniture(selected.id, dx, dy);
+        const res = store.nudgeItems(selectedItems.map(it => it.id), dx, dy);
         if (!res.ok && res.error) showToast(res.error, 'error', 1800);
     }
 });
@@ -1949,10 +3193,68 @@ window.addEventListener('blur', () => {
     canvasStage.classList.remove('panning');
     activePointers.clear();
     pinchState = null;
+    if (presetDrag) cleanupPresetDrag();
 });
 
-// Initialize presets & color swatches
-buildPresetGrids(presetsFurnitureGrid, presetsFixturesGrid, (preset) => handleAddPreset(preset));
+// Initialize presets, corner pickers, room templates & color swatches
+buildPresetGrids(presetsFurnitureGrid, presetsFixturesGrid, {
+    onClickPreset: (preset) => {
+        if (preset.isFixed) {
+            enterPlacementMode(preset);
+        } else {
+            handleAddPreset(preset);
+        }
+    },
+    onPointerDownPreset: startPresetPointerDown
+});
+
+buildRoomPresetsGrid(roomPresetsGrid, (preset) => {
+    const res = store.addRoom({
+        name: preset.name,
+        width: preset.width,
+        height: preset.height,
+        switchTo: false
+    });
+    if (res.ok) {
+        houseSelectedRoomId = res.room.id;
+        showToast(`נוסף חדר "${res.room.name}" לבית`, 'success', 2000);
+    }
+});
+
+// Populate room modal quick preset chips
+ROOM_PRESETS.forEach((preset) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'room-modal-chip';
+    chip.textContent = preset.name;
+    chip.addEventListener('click', () => {
+        roomModalNameInput.value = preset.name;
+        roomModalWidthInput.value = String(preset.width);
+        roomModalHeightInput.value = String(preset.height);
+    });
+    roomModalPresets.appendChild(chip);
+});
+
+buildCornerPicker(addCutoutCorners, addCutoutCorner, (corner) => {
+    addCutoutCorner = corner;
+    setActiveCorner(addCutoutCorners, corner);
+});
+
+buildCornerPicker(inspCutoutCorners, inspCutoutCorner, (corner) => {
+    inspCutoutCorner = corner;
+    setActiveCorner(inspCutoutCorners, corner);
+    const sel = store.getSelected();
+    if (!sel || sel.isFixed || !sel.cutout) return;
+    const effCut = getEffectiveCutout(sel);
+    if (!effCut) return;
+    const localCut = effectiveCutoutToLocal(
+        { corner, width: effCut.width, height: effCut.height },
+        sel.rotation,
+        sel.width,
+        sel.height
+    );
+    store.updateFurniture(sel.id, { cutout: localCut });
+});
 
 buildColorSwatches(colorSwatchesEl, selectedAddColor, (hex) => {
     selectedAddColor = hex;
@@ -1977,6 +3279,7 @@ updateRoomInputsAndMeta();
 updateToolbarControls();
 updateReferenceIndicators();
 renderSidebarList();
+renderHouseUI();
 syncContextualSidebar();
 updateStatusBar();
 resizeAndRender();

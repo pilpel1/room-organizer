@@ -7,9 +7,16 @@ import {
     formatCount,
     formatDistanceLabel,
     getContrastTextColor,
+    getEffectiveCutout,
     getEffectiveSize,
     getFurnitureBounds,
-    ltrIsolate
+    getFurniturePolygon,
+    getHouseBounds,
+    getInnerCornerPoint,
+    getLargestFurnitureRect,
+    getMultiBounds,
+    ltrIsolate,
+    normalizeCutout
 } from './geometry.js';
 
 const FONT_FAMILY = "'Heebo', 'Segoe UI', Arial, sans-serif";
@@ -69,6 +76,44 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
     ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
     ctx.lineTo(x, y + radius);
     ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
+}
+
+const CUTOUT_CORNER_TO_HANDLE = {
+    'top-left': 'nw',
+    'top-right': 'ne',
+    'bottom-right': 'se',
+    'bottom-left': 'sw'
+};
+
+function drawItemPath(ctx, item, m) {
+    if (!item.cutout) {
+        const eff = getEffectiveSize(item);
+        const x = m.offsetX + item.x * m.scale;
+        const y = m.offsetY + item.y * m.scale;
+        const w = eff.width * m.scale;
+        const h = eff.height * m.scale;
+        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        return;
+    }
+
+    const poly = getFurniturePolygon(item);
+    ctx.beginPath();
+    poly.forEach((pt, idx) => {
+        const px = m.offsetX + pt.x * m.scale;
+        const py = m.offsetY + pt.y * m.scale;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+}
+
+function drawDiamond(ctx, cx, cy, halfDiag) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - halfDiag);
+    ctx.lineTo(cx + halfDiag, cy);
+    ctx.lineTo(cx, cy + halfDiag);
+    ctx.lineTo(cx - halfDiag, cy);
     ctx.closePath();
 }
 
@@ -158,6 +203,18 @@ export class RoomRenderer {
             offsetX: ROOM_PADDING,
             offsetY: ROOM_PADDING
         };
+        this.houseMetrics = {
+            padding: 64,
+            fitScale: 1,
+            zoom: 1,
+            scale: 1,
+            bounds: { left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 },
+            cssWidth: 640,
+            cssHeight: 480,
+            dpr: 1,
+            offsetX: 64,
+            offsetY: 64
+        };
     }
 
     computeMetrics(room, viewportWidth, viewportHeight, zoom = 1) {
@@ -203,6 +260,50 @@ export class RoomRenderer {
         return this.metrics;
     }
 
+    computeHouseMetrics(rooms, viewportWidth, viewportHeight, houseZoom = 1) {
+        const pad = 72;
+        const bounds = getHouseBounds(rooms);
+        const safeW = Math.max(100, bounds.width);
+        const safeH = Math.max(100, bounds.height);
+        const availW = Math.max(120, viewportWidth - pad * 2 - 40);
+        const availH = Math.max(120, viewportHeight - pad * 2 - 40);
+        const fitScale = Math.min(availW / safeW, availH / safeH, 1.5);
+        const safeZoom = Math.max(0.35, Math.min(3.0, Number.isFinite(houseZoom) ? houseZoom : 1));
+        const scale = Math.max(0.03, fitScale * safeZoom);
+
+        const housePxW = Math.round(safeW * scale);
+        const housePxH = Math.round(safeH * scale);
+        const cssWidth = Math.max(Math.round(viewportWidth - 32), housePxW + pad * 2);
+        const cssHeight = Math.max(Math.round(viewportHeight - 32), housePxH + pad * 2);
+        const offsetX = Math.round((cssWidth - housePxW) / 2 - bounds.left * scale);
+        const offsetY = Math.round((cssHeight - housePxH) / 2 - bounds.top * scale);
+        const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+
+        this.houseMetrics = {
+            padding: pad,
+            fitScale,
+            zoom: safeZoom,
+            scale,
+            bounds,
+            cssWidth,
+            cssHeight,
+            dpr,
+            offsetX,
+            offsetY
+        };
+
+        const targetW = Math.round(cssWidth * dpr);
+        const targetH = Math.round(cssHeight * dpr);
+        if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+            this.canvas.width = targetW;
+            this.canvas.height = targetH;
+        }
+        this.canvas.style.width = `${cssWidth}px`;
+        this.canvas.style.height = `${cssHeight}px`;
+
+        return this.houseMetrics;
+    }
+
     canvasPxToRoomCm(px, py) {
         const { offsetX, offsetY, scale } = this.metrics;
         return {
@@ -219,8 +320,41 @@ export class RoomRenderer {
         };
     }
 
+    housePxToCm(px, py) {
+        const { offsetX, offsetY, scale } = this.houseMetrics;
+        return {
+            x: (px - offsetX) / scale,
+            y: (py - offsetY) / scale
+        };
+    }
+
+    houseCmToPx(xCm, yCm) {
+        const { offsetX, offsetY, scale } = this.houseMetrics;
+        return {
+            x: offsetX + xCm * scale,
+            y: offsetY + yCm * scale
+        };
+    }
+
+    hitTestHouseRoom(rooms, px, py) {
+        const pt = this.housePxToCm(px, py);
+        for (let i = (rooms || []).length - 1; i >= 0; i--) {
+            const entry = rooms[i];
+            const rx = Number(entry.houseX) || 0;
+            const ry = Number(entry.houseY) || 0;
+            const rw = Number(entry.room?.width) || 0;
+            const rh = Number(entry.room?.height) || 0;
+            if (pt.x >= rx && pt.x <= rx + rw && pt.y >= ry && pt.y <= ry + rh) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
     _getSelectionGeometry(item, m = this.metrics) {
         const eff = getEffectiveSize(item);
+        const effCutout = getEffectiveCutout(item);
+        const hiddenCorner = effCutout ? CUTOUT_CORNER_TO_HANDLE[effCutout.corner] : null;
         const x = m.offsetX + item.x * m.scale;
         const y = m.offsetY + item.y * m.scale;
         const w = eff.width * m.scale;
@@ -228,12 +362,13 @@ export class RoomRenderer {
         const cx = x + w / 2;
         const cy = y + h / 2;
 
-        const handles = [
+        const allCorners = [
             { id: 'nw', x, y, cursor: 'nwse-resize', isCorner: true },
             { id: 'ne', x: x + w, y, cursor: 'nesw-resize', isCorner: true },
             { id: 'se', x: x + w, y: y + h, cursor: 'nwse-resize', isCorner: true },
             { id: 'sw', x, y: y + h, cursor: 'nesw-resize', isCorner: true }
         ];
+        const handles = allCorners.filter(hd => hd.id !== hiddenCorner);
 
         if (w >= 28) {
             handles.push(
@@ -248,6 +383,22 @@ export class RoomRenderer {
             );
         }
 
+        let cutoutHandle = null;
+        if (effCutout) {
+            const inner = getInnerCornerPoint(item);
+            if (inner) {
+                const cursor = (effCutout.corner === 'top-left' || effCutout.corner === 'bottom-right')
+                    ? 'nwse-resize'
+                    : 'nesw-resize';
+                cutoutHandle = {
+                    x: m.offsetX + inner.x * m.scale,
+                    y: m.offsetY + inner.y * m.scale,
+                    cursor,
+                    effCutout
+                };
+            }
+        }
+
         const rotate = {
             x: cx,
             y: y - ROTATE_OFFSET_PX,
@@ -255,11 +406,30 @@ export class RoomRenderer {
             anchorY: y
         };
 
-        return { x, y, w, h, cx, cy, eff, handles, rotate };
+        return { x, y, w, h, cx, cy, eff, effCutout, cutoutHandle, handles, rotate };
     }
 
     hitTestSelectionHandle(state, px, py) {
-        if (!state || !state.selectedId || !Array.isArray(state.furniture)) return null;
+        if (!state || !Array.isArray(state.furniture)) return null;
+
+        // Group rotate knob check when a group is selected
+        if (state.selectedGroupId) {
+            const grp = (state.groups || []).find(g => g.id === state.selectedGroupId);
+            const members = state.furniture.filter(f => f.groupId === state.selectedGroupId);
+            if (grp && members.length > 0 && !grp.isLocked && !members.some(m => m.isFixed)) {
+                const gb = getMultiBounds(members);
+                if (gb) {
+                    const rx = this.metrics.offsetX + gb.cx * this.metrics.scale;
+                    const ry = this.metrics.offsetY + gb.top * this.metrics.scale - ROTATE_OFFSET_PX;
+                    if (Math.hypot(px - rx, py - ry) <= HANDLE_HIT_RADIUS) {
+                        return { type: 'group-rotate', cursor: 'pointer' };
+                    }
+                }
+            }
+            return null;
+        }
+
+        if (!state.selectedId) return null;
         const item = state.furniture.find(f => f.id === state.selectedId);
         if (!item || item.isFixed) return null;
 
@@ -267,6 +437,13 @@ export class RoomRenderer {
 
         if (Math.hypot(px - geom.rotate.x, py - geom.rotate.y) <= HANDLE_HIT_RADIUS) {
             return { type: 'rotate', cursor: 'pointer' };
+        }
+
+        // Test inner cutout diamond handle before outer edge handles
+        if (geom.cutoutHandle) {
+            if (Math.hypot(px - geom.cutoutHandle.x, py - geom.cutoutHandle.y) <= HANDLE_HIT_RADIUS + 1) {
+                return { type: 'cutout', cursor: geom.cutoutHandle.cursor };
+            }
         }
 
         let best = null;
@@ -302,6 +479,9 @@ export class RoomRenderer {
             mode = 'select',
             cursorCm = null,
             resizingId = null,
+            resizingMode = null,
+            marqueeRectPx = null,
+            placementPreview = null,
             isExport = false,
             exportFooter = ''
         } = overlay;
@@ -311,10 +491,21 @@ export class RoomRenderer {
         const settings = state.settings || {};
         const referenceVisible = settings.referenceVisible !== false;
 
-        const selectedId = isExport ? null : state.selectedId;
-        const selectedItem = selectedId
-            ? (state.furniture || []).find(f => f.id === selectedId) || null
+        const selectedIds = isExport
+            ? []
+            : (Array.isArray(state.selectedIds) && state.selectedIds.length > 0
+                ? state.selectedIds
+                : (state.selectedId ? [state.selectedId] : []));
+        const selectedIdSet = new Set(selectedIds);
+        const selectedGroup = !isExport && state.selectedGroupId
+            ? (state.groups || []).find(g => g.id === state.selectedGroupId) || null
             : null;
+        const selectedItems = !isExport
+            ? (state.furniture || []).filter(f => selectedIdSet.has(f.id))
+            : [];
+        const singleSelectedItem = (!selectedGroup && selectedItems.length === 1) ? selectedItems[0] : null;
+        const rulerTarget = singleSelectedItem || (selectedItems.length > 1 ? getMultiBounds(selectedItems) : null);
+
         const measureAId = !isExport && measurement?.type === 'furniture' ? measurement.firstId : null;
         const measureBId = !isExport && measurement?.type === 'furniture' ? measurement.secondId : null;
 
@@ -377,7 +568,7 @@ export class RoomRenderer {
         // 4. Active furniture (bottom-to-top z-order, kept strictly inside room interior)
         let hoveredSmallItem = null;
         for (const item of state.furniture || []) {
-            const isSelected = item.id === selectedId;
+            const isSelected = selectedIdSet.has(item.id);
             const isHovered = !isExport && item.id === hoveredId;
             const isMeasureTarget = item.id === measureAId || item.id === measureBId;
             this._drawFurniture(ctx, item, m, {
@@ -402,24 +593,42 @@ export class RoomRenderer {
 
         // 6. Unified Hebrew CAD rulers
         this._drawRulers(ctx, m, room, {
-            selectedItem: isExport ? null : selectedItem,
+            selectedItem: isExport ? null : rulerTarget,
             cursorCm: isExport ? null : cursorCm
         });
 
         // 7. Interactive overlays (excluded on export)
         if (!isExport) {
-            if (selectedItem && settings.showWallDistances && mode === 'select') {
-                this._drawWallDistances(ctx, selectedItem, room, m);
+            if (singleSelectedItem && settings.showWallDistances && mode === 'select' && !placementPreview) {
+                this._drawWallDistances(ctx, singleSelectedItem, room, m);
+            } else if (selectedItems.length > 1 && settings.showWallDistances && mode === 'select' && !placementPreview) {
+                const gb = getMultiBounds(selectedItems);
+                if (gb) {
+                    this._drawWallDistances(ctx, { x: gb.left, y: gb.top, width: gb.width, height: gb.height, rotation: 0 }, room, m);
+                }
             }
 
             if (guides.length > 0) {
                 this._drawGuides(ctx, guides, m);
             }
 
-            if (selectedItem && mode === 'select') {
-                this._drawSelectionChrome(ctx, selectedItem, m, {
-                    isResizing: resizingId === selectedItem.id
+            if (selectedGroup && selectedItems.length > 0 && mode === 'select') {
+                this._drawGroupSelectionChrome(ctx, selectedItems, selectedGroup, m);
+            } else if (selectedItems.length > 1 && mode === 'select') {
+                this._drawGroupSelectionChrome(ctx, selectedItems, null, m);
+            } else if (singleSelectedItem && mode === 'select') {
+                this._drawSelectionChrome(ctx, singleSelectedItem, m, {
+                    isResizing: resizingId === singleSelectedItem.id,
+                    resizingMode: resizingId === singleSelectedItem.id ? resizingMode : null
                 });
+            }
+
+            if (placementPreview) {
+                this._drawPlacementPreview(ctx, placementPreview, room, m);
+            }
+
+            if (marqueeRectPx) {
+                this._drawMarquee(ctx, marqueeRectPx);
             }
 
             if (measurePreview) {
@@ -575,7 +784,7 @@ export class RoomRenderer {
 
         // Selected item X/Y span highlight bands
         if (selectedItem) {
-            const b = getFurnitureBounds(selectedItem);
+            const b = selectedItem.left !== undefined ? selectedItem : getFurnitureBounds(selectedItem);
             const sx1 = offsetX + b.left * scale;
             const sx2 = offsetX + b.right * scale;
             const sy1 = offsetY + b.top * scale;
@@ -781,14 +990,14 @@ export class RoomRenderer {
     }
 
     _drawReferenceFurniture(ctx, item, m) {
-        const eff = getEffectiveSize(item);
-        const x = m.offsetX + item.x * m.scale;
-        const y = m.offsetY + item.y * m.scale;
-        const w = eff.width * m.scale;
-        const h = eff.height * m.scale;
+        const labelRect = getLargestFurnitureRect(item);
+        const x = m.offsetX + labelRect.left * m.scale;
+        const y = m.offsetY + labelRect.top * m.scale;
+        const w = labelRect.width * m.scale;
+        const h = labelRect.height * m.scale;
 
         ctx.save();
-        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        drawItemPath(ctx, item, m);
         ctx.fillStyle = COLOR_REF_FILL;
         ctx.fill();
 
@@ -798,7 +1007,7 @@ export class RoomRenderer {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Crisp readable label without alpha washout
+        // Crisp readable label placed in the largest solid arm
         const isTallNarrow = h > w * 1.8 && h >= 56 && w >= 18;
         if (isTallNarrow) {
             ctx.save();
@@ -832,6 +1041,7 @@ export class RoomRenderer {
 
     _drawFurniture(ctx, item, m, { isSelected, isHovered, isMeasureTarget, mode }) {
         const eff = getEffectiveSize(item);
+        const effCutout = getEffectiveCutout(item);
         const x = m.offsetX + item.x * m.scale;
         const y = m.offsetY + item.y * m.scale;
         const w = eff.width * m.scale;
@@ -841,7 +1051,7 @@ export class RoomRenderer {
 
         ctx.save();
 
-        // Subtle elevation shadow for hovered item on screen
+        // Subtle elevation shadow for selected/hovered item on screen
         if (isSelected) {
             ctx.shadowColor = 'rgba(15, 76, 129, 0.22)';
             ctx.shadowBlur = 12;
@@ -853,14 +1063,14 @@ export class RoomRenderer {
         }
 
         // Main body fill
-        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        drawItemPath(ctx, item, m);
         ctx.fillStyle = fill;
         ctx.fill();
         ctx.shadowColor = 'transparent';
 
         // Clipped interior drafting details (hatch, architectural shape linework, orientation tick)
         ctx.save();
-        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        drawItemPath(ctx, item, m);
         ctx.clip();
 
         // Fixed item diagonal hatch + inner frame
@@ -875,7 +1085,7 @@ export class RoomRenderer {
             }
             ctx.stroke();
 
-            if (w > 12 && h > 12 && item.shape !== 'column') {
+            if (!item.cutout && w > 12 && h > 12 && item.shape !== 'column') {
                 ctx.strokeStyle = textColor === '#FFFFFF' ? 'rgba(255,255,255,0.36)' : 'rgba(17,22,28,0.22)';
                 ctx.lineWidth = 1;
                 ctx.strokeRect(x + 3.5, y + 3.5, w - 7, h - 7);
@@ -888,7 +1098,7 @@ export class RoomRenderer {
         ctx.restore(); // end shape clip
 
         // Perimeter border
-        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        drawItemPath(ctx, item, m);
         if (isMeasureTarget) {
             ctx.strokeStyle = COLOR_RED;
             ctx.lineWidth = 2.4;
@@ -904,23 +1114,30 @@ export class RoomRenderer {
         }
         ctx.stroke();
 
-        // Clipped label & dimensions
+        // Label & dimensions centered in the largest solid arm
+        const labelRect = getLargestFurnitureRect(item);
+        const lx = m.offsetX + labelRect.left * m.scale;
+        const ly = m.offsetY + labelRect.top * m.scale;
+        const lw = labelRect.width * m.scale;
+        const lh = labelRect.height * m.scale;
+
         ctx.save();
         ctx.beginPath();
-        ctx.rect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
+        ctx.rect(lx + 2, ly + 2, Math.max(0, lw - 4), Math.max(0, lh - 4));
         ctx.clip();
 
         const hasCornerLock = item.isFixed && w >= 24 && h >= 22;
-        const isTallNarrow = h > w * 1.8 && h >= 56 && w >= 18;
+        const lockOnLeft = effCutout?.corner === 'top-right';
+        const isTallNarrow = lh > lw * 1.8 && lh >= 56 && lw >= 18;
 
         if (isTallNarrow) {
             ctx.save();
-            ctx.translate(x + w / 2, y + h / 2);
+            ctx.translate(lx + lw / 2, ly + lh / 2);
             ctx.rotate(-Math.PI / 2);
 
-            const availLen = h - (hasCornerLock ? 28 : 10);
-            const nameFontSize = Math.max(9, Math.min(12, Math.floor(w * 0.42)));
-            const showDims = w >= 34 && h >= 82;
+            const availLen = lh - (hasCornerLock ? 28 : 10);
+            const nameFontSize = Math.max(9, Math.min(12, Math.floor(lw * 0.42)));
+            const showDims = lw >= 34 && lh >= 82;
             const nameY = showDims ? -5.5 : 0;
 
             ctx.direction = 'rtl';
@@ -940,19 +1157,21 @@ export class RoomRenderer {
                 ctx.globalAlpha = 1;
             }
             ctx.restore();
-        } else if (w >= 26 && h >= 18) {
-            const nameFontSize = Math.max(9.5, Math.min(13, Math.floor(Math.min(w * 0.16, h * 0.34))));
-            const showDims = h >= 38 && w >= 52;
-            const labelY = showDims ? y + h / 2 - 6 : y + h / 2;
+        } else if (lw >= 26 && lh >= 18) {
+            const nameFontSize = Math.max(9.5, Math.min(13, Math.floor(Math.min(lw * 0.18, lh * 0.34))));
+            const showDims = lh >= 38 && lw >= 52;
+            const labelY = showDims ? ly + lh / 2 - 6 : ly + lh / 2;
             const horizPad = hasCornerLock && !showDims ? 36 : (hasCornerLock ? 26 : 10);
-            const labelCx = hasCornerLock && !showDims ? x + (w - 18) / 2 : x + w / 2;
+            const labelCx = hasCornerLock && !showDims && !item.cutout
+                ? lx + (lw - 18) / 2
+                : lx + lw / 2;
 
             ctx.direction = 'rtl';
             ctx.fillStyle = textColor;
             ctx.font = `${item.isFixed ? '700' : '600'} ${nameFontSize}px ${FONT_FAMILY}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(truncateText(ctx, item.name, w - horizPad), labelCx, labelY);
+            ctx.fillText(truncateText(ctx, item.name, lw - horizPad), labelCx, labelY);
 
             if (showDims) {
                 ctx.direction = 'ltr';
@@ -960,17 +1179,17 @@ export class RoomRenderer {
                 ctx.font = `500 ${Math.max(8.5, Math.min(10.5, nameFontSize - 2))}px ${FONT_FAMILY}`;
                 const rotTag = item.rotation ? ` · ${item.rotation}°` : '';
                 const dimsText = `${eff.width}×${eff.height}${rotTag}`;
-                ctx.fillText(truncateText(ctx, dimsText, w - 10), x + w / 2, y + h / 2 + 8.5);
+                ctx.fillText(truncateText(ctx, dimsText, lw - 10), lx + lw / 2, ly + lh / 2 + 8.5);
                 ctx.globalAlpha = 1;
             }
         }
+        ctx.restore();
 
-        // Vector padlock corner badge for fixed furniture (zero emoji)
+        // Vector padlock corner badge (shifted to top-left when top-right corner is cut out)
         if (hasCornerLock) {
-            drawLockBadge(ctx, x + w - 10.5, y + 10.5);
+            drawLockBadge(ctx, lockOnLeft ? x + 10.5 : x + w - 10.5, y + 10.5);
         }
 
-        ctx.restore();
         ctx.restore();
     }
 
@@ -988,6 +1207,7 @@ export class RoomRenderer {
         const x0 = -lw / 2;
         const y0 = -lh / 2;
         const shape = item.shape || '';
+        const localCutout = item.cutout ? normalizeCutout(item.cutout, item.width, item.height) : null;
 
         ctx.save();
         ctx.translate(cx, cy);
@@ -996,18 +1216,73 @@ export class RoomRenderer {
         ctx.fillStyle = softFill;
         ctx.lineWidth = 1;
 
-        if (shape === 'sofa') {
+        if ((shape === 'sofa' || shape === 'corner-sofa') && localCutout) {
+            const cw = localCutout.width * scale;
+            const ch = localCutout.height * scale;
+            const isLeftCut = localCutout.corner === 'top-left' || localCutout.corner === 'bottom-left';
+            const isTopCut = localCutout.corner === 'top-left' || localCutout.corner === 'top-right';
+            const armDepthX = Math.max(10, lw - cw);
+            const armDepthY = Math.max(10, lh - ch);
+            const backT = Math.max(4, Math.min(Math.min(armDepthX, armDepthY) * 0.26, 15));
+
+            // Horizontal backrest along the wall opposite the cutout
+            const by = isTopCut ? y0 + lh - backT : y0;
+            ctx.fillRect(x0, by, lw, backT);
+            ctx.strokeRect(x0 + 0.5, by + 0.5, lw - 1, backT);
+
+            // Vertical backrest along the wall opposite the cutout
+            const bx = isLeftCut ? x0 + lw - backT : x0;
+            ctx.fillRect(bx, y0, backT, lh);
+            ctx.strokeRect(bx + 0.5, y0 + 0.5, backT, lh - 1);
+
+            // Subtle cushion divider ticks inside both arms
+            ctx.beginPath();
+            const hSpan = lw - backT;
+            const hDivs = hSpan >= 80 ? 3 : 2;
+            const hStart = isLeftCut ? x0 : x0 + backT;
+            for (let i = 1; i < hDivs; i++) {
+                const dx = hStart + (hSpan * i) / hDivs;
+                if (isTopCut) {
+                    ctx.moveTo(dx, y0 + lh - backT);
+                    ctx.lineTo(dx, y0 + lh - armDepthY + 1);
+                } else {
+                    ctx.moveTo(dx, y0 + backT);
+                    ctx.lineTo(dx, y0 + armDepthY - 1);
+                }
+            }
+            const vSpan = lh - backT;
+            const vDivs = vSpan >= 70 ? 2 : 1;
+            const vStart = isTopCut ? y0 : y0 + backT;
+            for (let i = 1; i < vDivs; i++) {
+                const dy = vStart + (vSpan * i) / vDivs;
+                if (isLeftCut) {
+                    ctx.moveTo(x0 + lw - backT, dy);
+                    ctx.lineTo(x0 + lw - armDepthX + 1, dy);
+                } else {
+                    ctx.moveTo(x0 + backT, dy);
+                    ctx.lineTo(x0 + armDepthX - 1, dy);
+                }
+            }
+            ctx.stroke();
+
+            // Inner notch edge highlight
+            const innerX = isLeftCut ? x0 + cw : x0 + lw - cw;
+            const innerY = isTopCut ? y0 + ch : y0 + lh - ch;
+            ctx.strokeStyle = strongInk;
+            ctx.beginPath();
+            ctx.moveTo(innerX, isTopCut ? y0 : y0 + lh);
+            ctx.lineTo(innerX, innerY);
+            ctx.lineTo(isLeftCut ? x0 : x0 + lw, innerY);
+            ctx.stroke();
+        } else if (shape === 'sofa' || shape === 'corner-sofa') {
             const backH = Math.max(4, Math.min(lh * 0.26, 15));
             const armW = Math.max(4, Math.min(lw * 0.11, 11));
-            // Backrest
             ctx.fillRect(x0, y0, lw, backH);
             ctx.strokeRect(x0 + 0.5, y0 + 0.5, lw - 1, backH);
-            // Side armrests
             ctx.fillRect(x0, y0 + backH, armW, lh - backH);
             ctx.fillRect(x0 + lw - armW, y0 + backH, armW, lh - backH);
             ctx.strokeRect(x0 + 0.5, y0 + backH, armW, lh - backH - 0.5);
             ctx.strokeRect(x0 + lw - armW - 0.5, y0 + backH, armW, lh - backH - 0.5);
-            // Cushion dividers
             const seatW = lw - armW * 2;
             if (seatW >= 24) {
                 const count = lw >= 95 ? 3 : 2;
@@ -1019,6 +1294,28 @@ export class RoomRenderer {
                 }
                 ctx.stroke();
             }
+        } else if ((shape === 'desk' || shape === 'l-desk') && localCutout) {
+            const cw = localCutout.width * scale;
+            const ch = localCutout.height * scale;
+            const isLeftCut = localCutout.corner === 'top-left' || localCutout.corner === 'bottom-left';
+            const isTopCut = localCutout.corner === 'top-left' || localCutout.corner === 'top-right';
+            const innerX = isLeftCut ? x0 + cw : x0 + lw - cw;
+            const innerY = isTopCut ? y0 + ch : y0 + lh - ch;
+            ctx.strokeStyle = strongInk;
+            ctx.beginPath();
+            ctx.moveTo(innerX, isTopCut ? y0 : y0 + lh);
+            ctx.lineTo(innerX, innerY);
+            ctx.lineTo(isLeftCut ? x0 : x0 + lw, innerY);
+            ctx.stroke();
+
+            // Subtle drawer front band on the wider arm
+            const band = Math.max(4, Math.min(lh * 0.14, 9));
+            ctx.strokeStyle = lineInk;
+            ctx.beginPath();
+            const bandY = isTopCut ? y0 + lh - band : y0 + band;
+            ctx.moveTo(x0 + 2, bandY);
+            ctx.lineTo(x0 + lw - 2, bandY);
+            ctx.stroke();
         } else if (shape === 'armchair') {
             const backH = Math.max(4, Math.min(lh * 0.26, 13));
             const armW = Math.max(4, Math.min(lw * 0.17, 10));
@@ -1032,7 +1329,6 @@ export class RoomRenderer {
             const headH = Math.max(3, Math.min(lh * 0.08, 7));
             ctx.fillStyle = strongInk;
             ctx.fillRect(x0, y0, lw, headH);
-            // Pillows
             const pillowCount = shape === 'bed-double' ? 2 : 1;
             const pGap = Math.max(4, lw * 0.07);
             const pPadX = Math.max(5, lw * 0.08);
@@ -1049,7 +1345,6 @@ export class RoomRenderer {
                     ctx.stroke();
                 }
             }
-            // Blanket fold line + turned-down cuff
             const foldY = y0 + Math.max(headH + pH + 7, lh * 0.36);
             if (foldY < y0 + lh - 6) {
                 ctx.strokeStyle = strongInk;
@@ -1066,7 +1361,7 @@ export class RoomRenderer {
                     ctx.stroke();
                 }
             }
-        } else if (shape === 'desk') {
+        } else if (shape === 'desk' || shape === 'l-desk') {
             const band = Math.max(4, Math.min(lh * 0.22, 11));
             ctx.beginPath();
             ctx.moveTo(x0 + 1, y0 + lh - band);
@@ -1082,12 +1377,10 @@ export class RoomRenderer {
         } else if (shape === 'wardrobe') {
             const railY = y0 + lh - Math.max(4, Math.min(lh * 0.14, 7));
             ctx.beginPath();
-            // Sliding door rail double line
             ctx.moveTo(x0 + 2, railY);
             ctx.lineTo(x0 + lw - 2, railY);
             ctx.moveTo(x0 + 2, railY - 2.5);
             ctx.lineTo(x0 + lw - 2, railY - 2.5);
-            // Center vertical divider
             ctx.moveTo(0, y0 + 2);
             ctx.lineTo(0, railY - 2.5);
             ctx.stroke();
@@ -1096,10 +1389,8 @@ export class RoomRenderer {
             const r = Math.max(4, Math.min(lw, lh) - 3);
             const hingeX = x0 + 2;
             const hingeY = y0 + 2;
-            // Solid door leaf along left edge
             ctx.fillStyle = strongInk;
             ctx.fillRect(hingeX, hingeY, leafThick, r);
-            // Dashed 90-degree quarter-circle swing arc across rect
             ctx.strokeStyle = strongInk;
             ctx.lineWidth = 1.1;
             ctx.setLineDash([4, 3]);
@@ -1107,7 +1398,6 @@ export class RoomRenderer {
             ctx.arc(hingeX, hingeY, r, 0, Math.PI / 2, false);
             ctx.stroke();
             ctx.setLineDash([]);
-            // Hinge pivot dot
             ctx.beginPath();
             ctx.arc(hingeX + leafThick / 2, hingeY + 1, 1.5, 0, Math.PI * 2);
             ctx.fill();
@@ -1121,7 +1411,6 @@ export class RoomRenderer {
             ctx.lineTo(x0 + lw - 2, g1);
             ctx.moveTo(x0 + 2, g2);
             ctx.lineTo(x0 + lw - 2, g2);
-            // Jamb ticks
             ctx.moveTo(x0 + 3, y0 + 1);
             ctx.lineTo(x0 + 3, y0 + lh - 1);
             ctx.moveTo(x0 + lw - 3, y0 + 1);
@@ -1152,6 +1441,7 @@ export class RoomRenderer {
 
         // Subtle directional front-edge tick/indicator so 0°/90°/180°/270° is unmistakable
         if (
+            !localCutout &&
             lw >= 16 &&
             lh >= 12 &&
             shape !== 'column' &&
@@ -1173,35 +1463,7 @@ export class RoomRenderer {
         ctx.restore();
     }
 
-    _drawSelectionChrome(ctx, item, m, { isResizing = false } = {}) {
-        const geom = this._getSelectionGeometry(item, m);
-        const { x, y, w, h, eff, handles, rotate } = geom;
-
-        ctx.save();
-
-        if (item.isFixed) {
-            // Subtle dashed outline for locked selected item — NO resize/rotate handles
-            ctx.strokeStyle = COLOR_LOCKED_OUTLINE;
-            ctx.lineWidth = 1.6;
-            ctx.setLineDash([5, 3]);
-            drawRoundedRect(ctx, x - 2, y - 2, w + 4, h + 4, CAD_TAG_RADIUS + 1);
-            ctx.stroke();
-            ctx.setLineDash([]);
-
-            if (w < 24 || h < 22) {
-                drawLockBadge(ctx, x + w / 2, Math.max(12, y - 12));
-            }
-            ctx.restore();
-            return;
-        }
-
-        // Crisp cobalt selection ring
-        ctx.strokeStyle = COLOR_COBALT;
-        ctx.lineWidth = 1.8;
-        drawRoundedRect(ctx, x - 0.5, y - 0.5, w + 1, h + 1, CAD_TAG_RADIUS);
-        ctx.stroke();
-
-        // Rotate tether line + knob
+    _drawRotateKnob(ctx, rotate) {
         ctx.strokeStyle = COLOR_COBALT;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
@@ -1217,7 +1479,6 @@ export class RoomRenderer {
         ctx.lineWidth = 1.4;
         ctx.stroke();
 
-        // Minimal geometric rotation arc arrow inside knob
         ctx.beginPath();
         ctx.arc(rotate.x, rotate.y, 3.6, -Math.PI * 0.75, Math.PI * 0.65, false);
         ctx.strokeStyle = COLOR_COBALT;
@@ -1231,6 +1492,47 @@ export class RoomRenderer {
         ctx.moveTo(ax, ay);
         ctx.lineTo(ax - 0.4, ay - 2.6);
         ctx.stroke();
+    }
+
+    _drawSelectionChrome(ctx, item, m, { isResizing = false, resizingMode = null } = {}) {
+        const geom = this._getSelectionGeometry(item, m);
+        const { x, y, w, h, eff, effCutout, cutoutHandle, handles, rotate } = geom;
+
+        ctx.save();
+
+        if (item.isFixed) {
+            // Subtle dashed outline following L-shape or rectangle — NO resize/rotate handles
+            ctx.strokeStyle = COLOR_LOCKED_OUTLINE;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([5, 3]);
+            drawItemPath(ctx, item, m);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            if (w < 24 || h < 22) {
+                drawLockBadge(ctx, x + w / 2, Math.max(12, y - 12));
+            }
+            ctx.restore();
+            return;
+        }
+
+        // Subtle dashed outer bounding-box guide when editing an L-shape cutout
+        if (effCutout && resizingMode === 'cutout') {
+            ctx.strokeStyle = COLOR_COBALT_BORDER;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(x, y, w, h);
+            ctx.setLineDash([]);
+        }
+
+        // Crisp cobalt selection ring following exact L-shape or rectangle outline
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.9;
+        drawItemPath(ctx, item, m);
+        ctx.stroke();
+
+        // Rotate tether line + knob
+        this._drawRotateKnob(ctx, rotate);
 
         // 7x7px white square resize handles with cobalt border
         const half = HANDLE_SIZE / 2;
@@ -1244,14 +1546,157 @@ export class RoomRenderer {
             ctx.strokeRect(hx, hy, HANDLE_SIZE - 1, HANDLE_SIZE - 1);
         }
 
-        // Live floating W × H ס"מ dimension tag while resizing
+        // Distinct cobalt diamond handle at the inner reflex corner for L-shape cutout editing
+        if (cutoutHandle) {
+            drawDiamond(ctx, cutoutHandle.x, cutoutHandle.y, 5.5);
+            ctx.fillStyle = resizingMode === 'cutout' ? '#FFFFFF' : COLOR_COBALT;
+            ctx.fill();
+            ctx.strokeStyle = resizingMode === 'cutout' ? COLOR_COBALT : '#FFFFFF';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+        }
+
+        // Live floating dimension badge while resizing outer size or cutout
         if (isResizing) {
-            const label = `${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ`;
+            const label = resizingMode === 'cutout' && effCutout
+                ? `חיתוך: ${ltrIsolate(`${effCutout.width}×${effCutout.height}`)} ס"מ`
+                : `${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ`;
             const preferBelow = y + h + 30 <= m.cssHeight;
             const tagY = preferBelow ? y + h + 18 : Math.max(14, y - 34);
             this._drawBadge(ctx, x + w / 2, tagY, label, COLOR_COBALT, '#FFFFFF', '#0A355C', 10.5);
         }
 
+        ctx.restore();
+    }
+
+    _drawGroupSelectionChrome(ctx, items, group, m) {
+        const gb = getMultiBounds(items);
+        if (!gb) return;
+        const x = m.offsetX + gb.left * m.scale;
+        const y = m.offsetY + gb.top * m.scale;
+        const w = gb.width * m.scale;
+        const h = gb.height * m.scale;
+        const isLocked = Boolean(group?.isLocked || items.some(it => it.isFixed));
+
+        ctx.save();
+        // Thin member highlights
+        ctx.strokeStyle = isLocked ? 'rgba(90, 70, 52, 0.50)' : 'rgba(15, 76, 129, 0.45)';
+        ctx.lineWidth = 1.2;
+        for (const it of items) {
+            drawItemPath(ctx, it, m);
+            ctx.stroke();
+        }
+
+        // Combined bounding frame
+        ctx.strokeStyle = isLocked ? COLOR_LOCKED_OUTLINE : COLOR_COBALT;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash(group ? (isLocked ? [5, 3] : [6, 3]) : [4, 4]);
+        drawRoundedRect(ctx, x - 3, y - 3, w + 6, h + 6, CAD_TAG_RADIUS + 1);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Group rotate knob (only when unlocked group is selected)
+        if (group && !isLocked) {
+            this._drawRotateKnob(ctx, {
+                x: x + w / 2,
+                y: y - ROTATE_OFFSET_PX,
+                anchorX: x + w / 2,
+                anchorY: y - 3
+            });
+        } else if (group && isLocked) {
+            drawLockBadge(ctx, x + w + 3, y - 3);
+        }
+
+        // Compact CAD tag showing group name / count
+        const tagText = group
+            ? `${group.name} (${ltrIsolate(items.length)})`
+            : `${formatCount(items.length, 'פריט', 'פריטים')} נבחרו`;
+        const topSpaceNeeded = group && !isLocked ? 52 : 28;
+        const tagY = y > m.offsetY + topSpaceNeeded
+            ? y - (group && !isLocked ? 36 : 15)
+            : (y + h + 26 <= m.cssHeight ? y + h + 16 : y + 14);
+        this._drawBadge(
+            ctx,
+            Math.max(48, Math.min(m.cssWidth - 48, x + w / 2)),
+            Math.max(12, Math.min(m.cssHeight - 12, tagY)),
+            tagText,
+            isLocked ? COLOR_LOCKED_OUTLINE : COLOR_COBALT,
+            '#FFFFFF',
+            isLocked ? '#3F3124' : '#0A355C',
+            9.5
+        );
+        ctx.restore();
+    }
+
+    _drawMarquee(ctx, rectPx) {
+        if (!rectPx) return;
+        const x = Math.min(rectPx.x1, rectPx.x2);
+        const y = Math.min(rectPx.y1, rectPx.y2);
+        const w = Math.abs(rectPx.x2 - rectPx.x1);
+        const h = Math.abs(rectPx.y2 - rectPx.y1);
+        if (w < 2 && h < 2) return;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 76, 129, 0.10)';
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+        ctx.restore();
+    }
+
+    _drawPlacementPreview(ctx, preview, room, m) {
+        const { item, fits = true, showDistances = true } = preview;
+        if (!item) return;
+        const eff = getEffectiveSize(item);
+        const x = m.offsetX + item.x * m.scale;
+        const y = m.offsetY + item.y * m.scale;
+        const w = eff.width * m.scale;
+        const h = eff.height * m.scale;
+
+        ctx.save();
+        if (fits && showDistances) {
+            this._drawWallDistances(ctx, item, room, m);
+        }
+
+        ctx.globalAlpha = fits ? 0.65 : 0.45;
+        drawItemPath(ctx, item, m);
+        ctx.fillStyle = fits ? (item.color || '#CFDCE6') : '#FDEEEE';
+        ctx.fill();
+
+        ctx.save();
+        drawItemPath(ctx, item, m);
+        ctx.clip();
+        this._drawArchitecturalShape(ctx, item, x + w / 2, y + h / 2, m.scale, getContrastTextColor(item.color || '#CFDCE6'));
+        ctx.restore();
+
+        ctx.globalAlpha = 1;
+        drawItemPath(ctx, item, m);
+        ctx.strokeStyle = fits ? COLOR_COBALT : COLOR_RED;
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([5, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (item.isFixed && w >= 20 && h >= 18) {
+            drawLockBadge(ctx, x + w - 10, y + 10);
+        }
+
+        const label = fits
+            ? `${item.name} · ${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ`
+            : 'גדול מדי לחדר';
+        const tagY = y > 28 ? y - 16 : Math.min(m.cssHeight - 14, y + h + 16);
+        this._drawBadge(
+            ctx,
+            Math.max(48, Math.min(m.cssWidth - 48, x + w / 2)),
+            tagY,
+            label,
+            fits ? COLOR_COBALT : COLOR_RED,
+            '#FFFFFF',
+            fits ? '#0A355C' : COLOR_RED_DARK,
+            10
+        );
         ctx.restore();
     }
 
@@ -1663,8 +2108,213 @@ export class RoomRenderer {
         ctx.restore();
     }
 
+    renderHouse(state, overlay = {}) {
+        this._drawHouseScene(this.ctx, this.houseMetrics, state, overlay);
+    }
+
+    _drawHouseScene(ctx, m, state, overlay = {}) {
+        const {
+            hoveredRoomId = null,
+            selectedRoomId = null,
+            guides = [],
+            isExport = false,
+            exportFooter = ''
+        } = overlay;
+
+        const { scale, offsetX, offsetY, cssWidth, cssHeight, dpr, bounds } = m;
+        const rooms = state.rooms || [];
+        const activeRoomId = selectedRoomId || state.activeRoomId;
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        // Backdrop mat
+        ctx.fillStyle = isExport ? '#FFFFFF' : '#EAECEF';
+        ctx.fillRect(0, 0, cssWidth, cssHeight);
+
+        // Subtle architectural 1m/5m blueprint grid on drafting sheet
+        if (!isExport) {
+            ctx.save();
+            const startX = Math.floor((0 - offsetX) / scale / 100) * 100;
+            const endX = Math.ceil((cssWidth - offsetX) / scale / 100) * 100;
+            const startY = Math.floor((0 - offsetY) / scale / 100) * 100;
+            const endY = Math.ceil((cssHeight - offsetY) / scale / 100) * 100;
+
+            if (100 * scale >= 16) {
+                ctx.strokeStyle = 'rgba(17, 22, 28, 0.045)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                for (let gx = startX; gx <= endX; gx += 100) {
+                    if (gx % 500 === 0) continue;
+                    const px = snapHalf(offsetX + gx * scale);
+                    ctx.moveTo(px, 0);
+                    ctx.lineTo(px, cssHeight);
+                }
+                for (let gy = startY; gy <= endY; gy += 100) {
+                    if (gy % 500 === 0) continue;
+                    const py = snapHalf(offsetY + gy * scale);
+                    ctx.moveTo(0, py);
+                    ctx.lineTo(cssWidth, py);
+                }
+                ctx.stroke();
+            }
+
+            ctx.strokeStyle = 'rgba(17, 22, 28, 0.08)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let gx = startX; gx <= endX; gx += 500) {
+                const px = snapHalf(offsetX + gx * scale);
+                ctx.moveTo(px, 0);
+                ctx.lineTo(px, cssHeight);
+            }
+            for (let gy = startY; gy <= endY; gy += 500) {
+                const py = snapHalf(offsetY + gy * scale);
+                ctx.moveTo(0, py);
+                ctx.lineTo(cssWidth, py);
+            }
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Draw rooms in 3 crisp architectural passes so flush shared walls never cover a neighbor's door/furniture
+        const roomBoxes = rooms.map((entry) => {
+            const rx = offsetX + (Number(entry.houseX) || 0) * scale;
+            const ry = offsetY + (Number(entry.houseY) || 0) * scale;
+            const rw = Math.round(entry.room.width * scale);
+            const rh = Math.round(entry.room.height * scale);
+            const wallT = Math.max(4, Math.min(WALL_THICKNESS, Math.round(scale * 12)));
+            return {
+                entry,
+                rx,
+                ry,
+                rw,
+                rh,
+                wallT,
+                isActive: !isExport && entry.id === activeRoomId,
+                isHovered: !isExport && entry.id === hoveredRoomId
+            };
+        });
+
+        // Pass 1: Shadows & exterior wall shells
+        for (const box of roomBoxes) {
+            const { rx, ry, rw, rh, wallT, isActive } = box;
+            if (!isExport) {
+                ctx.save();
+                ctx.shadowColor = isActive ? 'rgba(15, 76, 129, 0.22)' : 'rgba(17, 22, 28, 0.09)';
+                ctx.shadowBlur = isActive ? 18 : 12;
+                ctx.shadowOffsetY = 4;
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(rx - wallT, ry - wallT, rw + wallT * 2, rh + wallT * 2);
+                ctx.restore();
+            }
+
+            ctx.fillStyle = COLOR_WALL_SHELL;
+            ctx.fillRect(rx - wallT, ry - wallT, rw + wallT * 2, rh + wallT * 2);
+        }
+
+        // Pass 2: Crisp room interiors, 1m grids, and furniture (never covered by adjacent wall shells)
+        for (const box of roomBoxes) {
+            const { entry, rx, ry, rw, rh } = box;
+            const rm = { offsetX: rx, offsetY: ry, scale, roomPxW: rw, roomPxH: rh };
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(rx, ry, rw, rh);
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(rx, ry, rw, rh);
+            ctx.clip();
+
+            if (100 * scale >= 12) {
+                ctx.strokeStyle = COLOR_GRID_MED;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                for (let gx = 100; gx < entry.room.width; gx += 100) {
+                    const px = snapHalf(rx + gx * scale);
+                    ctx.moveTo(px, ry);
+                    ctx.lineTo(px, ry + rh);
+                }
+                for (let gy = 100; gy < entry.room.height; gy += 100) {
+                    const py = snapHalf(ry + gy * scale);
+                    ctx.moveTo(rx, py);
+                    ctx.lineTo(rx + rw, py);
+                }
+                ctx.stroke();
+            }
+
+            for (const item of entry.furniture || []) {
+                this._drawFurniture(ctx, item, rm, {
+                    isSelected: false,
+                    isHovered: false,
+                    isMeasureTarget: false,
+                    mode: 'select',
+                    isExport
+                });
+            }
+            ctx.restore();
+        }
+
+        // Pass 3: Partition wall seam, active/hover borders & room header tags on top
+        for (const box of roomBoxes) {
+            const { entry, rx, ry, rw, rh, wallT, isActive, isHovered } = box;
+            ctx.save();
+            ctx.strokeStyle = COLOR_WALL_SHELL;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(rx, ry, rw, rh);
+            ctx.restore();
+
+            if (isActive || isHovered) {
+                ctx.save();
+                ctx.strokeStyle = COLOR_COBALT;
+                ctx.lineWidth = isActive ? 2.5 : 1.8;
+                ctx.strokeRect(rx - wallT / 2, ry - wallT / 2, rw + wallT, rh + wallT);
+                ctx.restore();
+            }
+
+            const areaSqm = ((entry.room.width * entry.room.height) / 10000).toFixed(1);
+            const tagLabel = `${entry.name} · ${ltrIsolate(`${entry.room.width}×${entry.room.height}`)} (${ltrIsolate(areaSqm)} מ"ר)`;
+            const headerY = ry - wallT - 15;
+            this._drawBadge(
+                ctx,
+                rx + rw / 2,
+                Math.max(14, headerY),
+                tagLabel,
+                isActive ? COLOR_COBALT : '#FFFFFF',
+                isActive ? '#FFFFFF' : COLOR_RULER_CALLOUT,
+                isActive ? '#0A355C' : '#BCC4CE',
+                10
+            );
+        }
+
+        // Alignment guides while dragging rooms in House View
+        if (!isExport && guides.length > 0) {
+            this._drawGuides(ctx, guides, m);
+        }
+
+        // Subtle overall dimension footer on screen or export
+        const totalArea = rooms.reduce((sum, r) => sum + (r.room.width * r.room.height) / 10000, 0).toFixed(2);
+        const footerText = exportFooter ||
+            `כל הבית: ${formatCount(rooms.length, 'חדר', 'חדרים')} · ${ltrIsolate(`${totalArea}`)} מ"ר כולל · ${ltrIsolate(`${bounds.width}×${bounds.height}`)} ס"מ`;
+
+        if (isExport) {
+            ctx.save();
+            ctx.direction = 'rtl';
+            ctx.fillStyle = COLOR_RULER_TEXT;
+            ctx.font = `500 12px ${FONT_FAMILY}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(footerText, cssWidth / 2, cssHeight - 20);
+            ctx.restore();
+        }
+
+        ctx.restore();
+    }
+
     exportPng(state) {
         const room = state.room;
+        const activeEntry = Array.isArray(state.rooms)
+            ? state.rooms.find(r => r.id === state.activeRoomId)
+            : null;
         const exportScale = Math.max(1, Math.min(3, 1200 / Math.max(room.width, room.height)));
         const pad = 56;
         const roomPxW = Math.round(room.width * exportScale);
@@ -1694,7 +2344,8 @@ export class RoomRenderer {
 
         const areaSqm = ((room.width * room.height) / 10000).toFixed(2);
         const countLabel = formatCount(state.furniture.length, 'רהיט', 'רהיטים');
-        const footer = `מסדר החדר · ${ltrIsolate(`${room.width}×${room.height}`)} ס"מ (${ltrIsolate(areaSqm)} מ"ר) · ${countLabel}`;
+        const roomLabel = activeEntry?.name ? `${activeEntry.name} · ` : '';
+        const footer = `מסדר החדר · ${roomLabel}${ltrIsolate(`${room.width}×${room.height}`)} ס"מ (${ltrIsolate(areaSqm)} מ"ר) · ${countLabel}`;
 
         this._drawScene(offCtx, exportMetrics, state, {
             isExport: true,
@@ -1704,6 +2355,52 @@ export class RoomRenderer {
         const timestamp = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
         const link = document.createElement('a');
         link.download = `room-layout-${timestamp}.png`;
+        link.href = offscreen.toDataURL('image/png');
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+    }
+
+    exportHousePng(state) {
+        const rooms = state.rooms || [];
+        const bounds = getHouseBounds(rooms);
+        const exportScale = Math.max(0.4, Math.min(2, 1400 / Math.max(100, bounds.width, bounds.height)));
+        const pad = 72;
+        const housePxW = Math.round(bounds.width * exportScale);
+        const housePxH = Math.round(bounds.height * exportScale);
+        const cssWidth = housePxW + pad * 2;
+        const cssHeight = housePxH + pad * 2 + 28;
+        const dpr = 2;
+
+        const offscreen = document.createElement('canvas');
+        offscreen.width = cssWidth * dpr;
+        offscreen.height = cssHeight * dpr;
+        const offCtx = offscreen.getContext('2d');
+
+        const exportMetrics = {
+            padding: pad,
+            fitScale: exportScale,
+            zoom: 1,
+            scale: exportScale,
+            bounds,
+            cssWidth,
+            cssHeight,
+            dpr,
+            offsetX: Math.round(pad - bounds.left * exportScale),
+            offsetY: Math.round(pad - bounds.top * exportScale)
+        };
+
+        const totalArea = rooms.reduce((sum, r) => sum + (r.room.width * r.room.height) / 10000, 0).toFixed(2);
+        const footer = `מסדר החדר · כל הבית (${formatCount(rooms.length, 'חדר', 'חדרים')}) · ${ltrIsolate(totalArea)} מ"ר · ${ltrIsolate(`${bounds.width}×${bounds.height}`)} ס"מ`;
+
+        this._drawHouseScene(offCtx, exportMetrics, state, {
+            isExport: true,
+            exportFooter: footer
+        });
+
+        const timestamp = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
+        const link = document.createElement('a');
+        link.download = `house-layout-${timestamp}.png`;
         link.href = offscreen.toDataURL('image/png');
         document.body.appendChild(link);
         link.click();

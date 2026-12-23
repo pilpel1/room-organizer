@@ -3,15 +3,15 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="מסדר החדר — כלי אינטראקטיבי לתכנון וסידור רהיטים בחדר בקנה מידה מדויק, עם הצמדה חכמה, שכבות, מדידת מרחקים ושמירה אוטומטית.">
+    <meta name="description" content="מסדר החדר — כלי אינטראקטיבי לתכנון וסידור רהיטים בחדר ובכל הבית בקנה מידה מדויק, עם רהיטים בצורת L, קבוצות שכבות, גרירה ישירה ומדידת מרחקים.">
     <title>מסדר החדר</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230F4C81'/%3E%3Cpath d='M5 5h14v14H5zM5 12h7M12 5v7' fill='none' stroke='%23FFFFFF' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='15.5' cy='15.5' r='1.35' fill='%23FFFFFF'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./css/tokens.css?v=2.1">
-    <link rel="stylesheet" href="./css/layout.css?v=2.1">
-    <link rel="stylesheet" href="./css/components.css?v=2.1">
+    <link rel="stylesheet" href="./css/tokens.css?v=3.0">
+    <link rel="stylesheet" href="./css/layout.css?v=3.0">
+    <link rel="stylesheet" href="./css/components.css?v=3.0">
 </head>
 <body>
     <div class="app-shell">
@@ -24,6 +24,30 @@
                 </div>
 
                 <div class="popover-anchor">
+                    <button type="button" id="roomSwitcherTrigger" class="btn btn-sm" aria-haspopup="menu" aria-expanded="false" aria-controls="roomSwitcherPopover" title="מעבר בין חדרים ותצוגת כל הבית">
+                        <span data-icon="home" data-icon-size="14" aria-hidden="true"></span>
+                        <span id="activeRoomNameLabel" class="topbar-room-name">חדר ראשי</span>
+                        <span data-icon="chevronDown" data-icon-size="13" aria-hidden="true"></span>
+                    </button>
+                    <div id="roomSwitcherPopover" class="popover-menu" role="menu" aria-label="ניהול חדרים">
+                        <div class="popover-header">
+                            <strong>חדרים</strong>
+                            <span id="roomSwitcherCount" class="section-meta">חדר אחד</span>
+                        </div>
+                        <div id="roomSwitcherList" class="room-switcher-list"></div>
+                        <div class="popover-sep" role="separator"></div>
+                        <button type="button" id="switcherHouseViewBtn" class="popover-item" role="menuitem">
+                            <span data-icon="home" data-icon-size="15" aria-hidden="true"></span>
+                            <span>תצוגת כל הבית</span>
+                        </button>
+                        <button type="button" id="switcherAddRoomBtn" class="popover-item" role="menuitem">
+                            <span data-icon="plus" data-icon-size="15" aria-hidden="true"></span>
+                            <span>הוסף חדר חדש</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="popover-anchor" id="roomSizeAnchor">
                     <button type="button" id="roomSizeTrigger" class="btn btn-sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="roomSizePopover" title="עריכת מידות החדר">
                         <span data-icon="dimensions" data-icon-size="15" aria-hidden="true"></span>
                         <bdi id="roomSizeLabel" class="ltr-num">400×300</bdi>
@@ -56,7 +80,12 @@
             </div>
 
             <div class="topbar-center">
-                <div class="tool-group" role="group" aria-label="מצב עבודה">
+                <button type="button" id="backToRoomBtn" class="btn btn-sm house-view-banner-btn" hidden title="חזור לעריכת החדר הפעיל (H)">
+                    <span data-icon="chevronRight" data-icon-size="14" aria-hidden="true"></span>
+                    <span>חזור לחדר</span>
+                </button>
+
+                <div class="tool-group" id="modeToolGroup" role="group" aria-label="מצב עבודה">
                     <button type="button" id="modeSelectBtn" class="tool-btn active" aria-pressed="true" title="מצב בחירה והזזה (Escape)">
                         <span data-icon="select" data-icon-size="15" aria-hidden="true"></span>
                         <span class="desktop-only">בחירה</span>
@@ -76,7 +105,7 @@
                     </button>
                 </div>
 
-                <div class="tool-group" role="group" aria-label="כלי שרטוט והצמדה">
+                <div class="tool-group" id="snapToolGroup" role="group" aria-label="כלי שרטוט והצמדה">
                     <button type="button" id="snapToggleBtn" class="tool-btn active" aria-pressed="true" title="הצמדה לרשת, לקירות ולרהיטים (החזק Shift לביטול זמני)">
                         <span data-icon="magnet" data-icon-size="15" aria-hidden="true"></span>
                         <span class="desktop-only">הצמדה</span>
@@ -94,7 +123,7 @@
             </div>
 
             <div class="topbar-end">
-                <div class="popover-anchor">
+                <div class="popover-anchor" id="refMenuAnchor">
                     <button type="button" id="refMenuBtn" class="btn btn-sm" aria-haspopup="menu" aria-expanded="false" aria-controls="refPopover" title="ניהול שכבת ייחוס">
                         <span id="refActiveDot" class="ref-dot" aria-hidden="true"></span>
                         <span data-icon="layers" data-icon-size="15" aria-hidden="true"></span>
@@ -184,7 +213,33 @@
         <main class="workspace">
             <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
-            <aside id="sidebar" class="sidebar" aria-label="הוספה, פרטי פריט ושכבות">
+            <aside id="sidebar" class="sidebar" aria-label="הוספה, פרטי פריט, שכבות וחדרים">
+                <!-- Whole-House Sidebar Panel (visible in house view) -->
+                <div id="houseSidebarPanel" class="house-sidebar-panel" aria-label="ניהול חדרי הבית">
+                    <div class="house-sidebar-top">
+                        <div class="section-header">
+                            <h2>הוספת חדר לבית</h2>
+                            <span id="houseTotalAreaMeta" class="section-meta">12.00 מ"ר</span>
+                        </div>
+                        <div id="roomPresetsGrid" class="room-preset-grid"></div>
+                        <button type="button" id="houseAddCustomRoomBtn" class="btn btn-primary btn-sm full-width">
+                            <span data-icon="plus" data-icon-size="14" aria-hidden="true"></span>
+                            <span>חדר מותאם אישית</span>
+                        </button>
+                    </div>
+                    <div class="house-rooms-section">
+                        <div class="section-header">
+                            <div class="section-title-group">
+                                <h2>חדרים בבית</h2>
+                                <span id="houseRoomsCount" class="section-meta">חדר אחד</span>
+                            </div>
+                        </div>
+                        <div id="houseRoomsList" class="house-rooms-list" role="list"></div>
+                        <p class="layers-hint desktop-hint">גרור חדר לסידור התוכנית · לחיצה כפולה לפתיחת החדר</p>
+                    </div>
+                </div>
+
+                <!-- Room View Sidebar Top (Add / Single / Group / Multi Inspector) -->
                 <div class="sidebar-top">
                     <section id="addPanel" class="sidebar-panel" aria-label="הוספת פריט">
                         <div class="segmented-tabs" role="tablist" aria-label="אופן הוספה">
@@ -201,13 +256,14 @@
                                 <span class="preset-group-label">מבנה קבוע</span>
                                 <div id="presetsFixturesGrid" class="preset-grid"></div>
                             </div>
+                            <p class="preset-drag-hint">גרור תבנית למיקום מדויק בחדר · לחיצה על מבנה קבוע מאפשרת מיקום ישיר</p>
                         </div>
 
                         <div id="customPane" class="tab-pane" role="tabpanel" aria-labelledby="tabCustomBtn" hidden>
                             <form id="addFurnitureForm" novalidate>
                                 <div class="field">
                                     <label for="furnitureName">שם הפריט</label>
-                                    <input type="text" id="furnitureName" placeholder="לדוגמה: ספה תלת־מושבית" autocomplete="off">
+                                    <input type="text" id="furnitureName" placeholder="לדוגמה: ספה פינתית" autocomplete="off">
                                 </div>
                                 <div class="form-row-2">
                                     <div class="field">
@@ -226,11 +282,48 @@
                                     </div>
                                 </div>
                                 <div class="field">
+                                    <span class="field-label">צורה</span>
+                                    <div class="shape-toggle" role="group" aria-label="צורת הפריט">
+                                        <button type="button" id="addShapeRectBtn" class="shape-toggle-btn active" aria-pressed="true">מלבן</button>
+                                        <button type="button" id="addShapeLBtn" class="shape-toggle-btn" aria-pressed="false">
+                                            <span data-icon="cornerCut" data-icon-size="13" aria-hidden="true"></span>
+                                            <span>צורת L</span>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div id="addCutoutFields" class="cutout-section" hidden>
+                                    <div class="cutout-picker-row">
+                                        <div id="addCutoutCorners" class="corner-picker-grid" dir="ltr" role="group" aria-label="פינה שבורה"></div>
+                                        <div class="cutout-dims">
+                                            <div class="field">
+                                                <label for="addCutoutW">רוחב חיתוך</label>
+                                                <div class="unit-input">
+                                                    <input type="number" id="addCutoutW" min="5" max="1995" step="1" value="40" inputmode="decimal" dir="ltr">
+                                                    <span class="unit-suffix">ס"מ</span>
+                                                </div>
+                                            </div>
+                                            <div class="field">
+                                                <label for="addCutoutH">עומק חיתוך</label>
+                                                <div class="unit-input">
+                                                    <input type="number" id="addCutoutH" min="5" max="1995" step="1" value="25" inputmode="decimal" dir="ltr">
+                                                    <span class="unit-suffix">ס"מ</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="field">
                                     <span class="field-label">צבע</span>
                                     <div class="color-picker-row">
                                         <div id="colorSwatches" class="swatches" role="group" aria-label="בחירת צבע מהירה"></div>
                                         <input type="color" id="furnitureColor" class="color-native" value="#CFDCE6" aria-label="בחירת צבע מותאם אישית">
                                     </div>
+                                </div>
+                                <div class="field">
+                                    <label class="checkbox-row">
+                                        <input type="checkbox" id="addIsFixed">
+                                        <span>הוסף כפריט נעול / מבנה קבוע</span>
+                                    </label>
                                 </div>
                                 <p id="addFormError" class="form-error" role="alert" hidden></p>
                                 <button type="submit" id="addFurnitureBtn" class="btn btn-primary full-width">
@@ -241,6 +334,7 @@
                         </div>
                     </section>
 
+                    <!-- Single Item Inspector -->
                     <section id="inspectorPanel" class="sidebar-panel" aria-label="פרטי פריט נבחר" hidden>
                         <div class="inspector-header">
                             <h2>פרטי פריט</h2>
@@ -249,6 +343,13 @@
                             </button>
                         </div>
                         <form id="inspectorForm" novalidate>
+                            <div id="inspGroupRow" class="item-group-pill" hidden>
+                                <span id="inspGroupLabel"></span>
+                                <div class="item-group-pill-actions">
+                                    <button type="button" id="inspSelectGroupBtn" class="inline-link-btn">בחר קבוצה</button>
+                                    <button type="button" id="inspRemoveFromGroupBtn" class="inline-link-btn">הוצא</button>
+                                </div>
+                            </div>
                             <div class="field">
                                 <label for="inspName">שם</label>
                                 <input type="text" id="inspName" autocomplete="off">
@@ -282,6 +383,37 @@
                                     <div class="unit-input">
                                         <input type="number" id="inspY" min="0" max="2000" step="1" inputmode="decimal" dir="ltr">
                                         <span class="unit-suffix">ס"מ</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="field">
+                                <span class="field-label">צורה (שבירת פינה)</span>
+                                <div class="shape-toggle" role="group" aria-label="צורת הפריט הנבחר">
+                                    <button type="button" id="inspShapeRectBtn" class="shape-toggle-btn active" aria-pressed="true">מלבן</button>
+                                    <button type="button" id="inspShapeLBtn" class="shape-toggle-btn" aria-pressed="false">
+                                        <span data-icon="cornerCut" data-icon-size="13" aria-hidden="true"></span>
+                                        <span>צורת L</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="inspCutoutFields" class="cutout-section" hidden>
+                                <div class="cutout-picker-row">
+                                    <div id="inspCutoutCorners" class="corner-picker-grid" dir="ltr" role="group" aria-label="פינה שבורה בפריט הנבחר"></div>
+                                    <div class="cutout-dims">
+                                        <div class="field">
+                                            <label for="inspCutoutW">רוחב</label>
+                                            <div class="unit-input">
+                                                <input type="number" id="inspCutoutW" min="5" max="1995" step="1" inputmode="decimal" dir="ltr">
+                                                <span class="unit-suffix">ס"מ</span>
+                                            </div>
+                                        </div>
+                                        <div class="field">
+                                            <label for="inspCutoutH">עומק</label>
+                                            <div class="unit-input">
+                                                <input type="number" id="inspCutoutH" min="5" max="1995" step="1" inputmode="decimal" dir="ltr">
+                                                <span class="unit-suffix">ס"מ</span>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -339,6 +471,102 @@
                             </div>
                         </form>
                     </section>
+
+                    <!-- Group Inspector -->
+                    <section id="groupInspectorPanel" class="sidebar-panel" aria-label="פרטי קבוצת שכבות" hidden>
+                        <div class="inspector-header">
+                            <h2>פרטי קבוצה</h2>
+                            <button type="button" id="groupInspCloseBtn" class="btn btn-ghost btn-icon btn-sm" title="סגור בחירה" aria-label="סגור בחירה">
+                                <span data-icon="close" data-icon-size="15" aria-hidden="true"></span>
+                            </button>
+                        </div>
+                        <div class="field">
+                            <label for="groupInspName">שם הקבוצה</label>
+                            <input type="text" id="groupInspName" autocomplete="off">
+                        </div>
+                        <div id="groupInspMeta" class="multi-summary-box"></div>
+                        <div class="field">
+                            <span class="field-label">סיבוב קבוצה</span>
+                            <div class="btn-row-2">
+                                <button type="button" id="groupRotateCcwBtn" class="btn btn-sm" title="סובב קבוצה 90° נגד כיוון השעון (Shift+R)">
+                                    <span data-icon="rotateCcw" data-icon-size="14" aria-hidden="true"></span>
+                                    <bdi class="ltr-num">−90°</bdi>
+                                </button>
+                                <button type="button" id="groupRotateCwBtn" class="btn btn-sm" title="סובב קבוצה 90° עם כיוון השעון (R)">
+                                    <span data-icon="rotateCw" data-icon-size="14" aria-hidden="true"></span>
+                                    <bdi class="ltr-num">+90°</bdi>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="inspector-actions">
+                            <button type="button" id="groupLockBtn" class="btn btn-sm" title="נעל או בטל נעילה לקבוצה (Ctrl+L)">
+                                <span data-icon="lock" data-icon-size="14" aria-hidden="true"></span>
+                                <span>נעל</span>
+                            </button>
+                            <button type="button" id="groupDuplicateBtn" class="btn btn-sm" title="שכפל קבוצה (Ctrl+D)">
+                                <span data-icon="copy" data-icon-size="14" aria-hidden="true"></span>
+                                <span>שכפל</span>
+                            </button>
+                            <button type="button" id="groupUngroupBtn" class="btn btn-sm" title="פרק קבוצה (Ctrl+Shift+G)">
+                                <span data-icon="ungroup" data-icon-size="14" aria-hidden="true"></span>
+                                <span>פרק</span>
+                            </button>
+                        </div>
+                        <div class="field">
+                            <span class="field-label">סדר שכבות לקבוצה</span>
+                            <div class="layer-order-row" role="group" aria-label="סדר שכבות לקבוצה">
+                                <button type="button" id="groupFrontBtn" class="btn btn-sm btn-icon" title="הבא לחזית" aria-label="הבא קבוצה לחזית">
+                                    <span data-icon="bringFront" data-icon-size="15" aria-hidden="true"></span>
+                                </button>
+                                <button type="button" id="groupForwardBtn" class="btn btn-sm btn-icon" title="העלה שכבה" aria-label="העלה קבוצה שכבה">
+                                    <span data-icon="bringForward" data-icon-size="15" aria-hidden="true"></span>
+                                </button>
+                                <button type="button" id="groupBackwardBtn" class="btn btn-sm btn-icon" title="הורד שכבה" aria-label="הורד קבוצה שכבה">
+                                    <span data-icon="sendBackward" data-icon-size="15" aria-hidden="true"></span>
+                                </button>
+                                <button type="button" id="groupBackBtn" class="btn btn-sm btn-icon" title="שלח לרקע" aria-label="שלח קבוצה לרקע">
+                                    <span data-icon="sendBack" data-icon-size="15" aria-hidden="true"></span>
+                                </button>
+                            </div>
+                        </div>
+                        <button type="button" id="groupDeleteBtn" class="btn btn-sm btn-ghost-danger full-width" title="מחק את כל הקבוצה">
+                            <span data-icon="trash" data-icon-size="14" aria-hidden="true"></span>
+                            <span>מחק קבוצה ופריטים</span>
+                        </button>
+                    </section>
+
+                    <!-- Multi-Selection Inspector -->
+                    <section id="multiInspectorPanel" class="sidebar-panel" aria-label="בחירה מרובה" hidden>
+                        <div class="inspector-header">
+                            <h2 id="multiInspTitle">בחירה מרובה</h2>
+                            <button type="button" id="multiInspCloseBtn" class="btn btn-ghost btn-icon btn-sm" title="סגור בחירה" aria-label="סגור בחירה">
+                                <span data-icon="close" data-icon-size="15" aria-hidden="true"></span>
+                            </button>
+                        </div>
+                        <div id="multiInspSummary" class="multi-summary-box"></div>
+                        <div class="field">
+                            <label for="multiGroupNameInput">שם לקבוצה חדשה</label>
+                            <input type="text" id="multiGroupNameInput" placeholder="לדוגמה: פינת אוכל" autocomplete="off">
+                        </div>
+                        <button type="button" id="multiGroupBtn" class="btn btn-primary btn-sm full-width" title="צור קבוצה מהפריטים הנבחרים (Ctrl+G)">
+                            <span data-icon="group" data-icon-size="14" aria-hidden="true"></span>
+                            <span>צור קבוצה (Ctrl+G)</span>
+                        </button>
+                        <div class="btn-row-2">
+                            <button type="button" id="multiLockAllBtn" class="btn btn-sm">
+                                <span data-icon="lock" data-icon-size="14" aria-hidden="true"></span>
+                                <span>נעל הכל</span>
+                            </button>
+                            <button type="button" id="multiUnlockAllBtn" class="btn btn-sm">
+                                <span data-icon="unlock" data-icon-size="14" aria-hidden="true"></span>
+                                <span>שחרר הכל</span>
+                            </button>
+                        </div>
+                        <button type="button" id="multiDeleteBtn" class="btn btn-sm btn-ghost-danger full-width">
+                            <span data-icon="trash" data-icon-size="14" aria-hidden="true"></span>
+                            <span>מחק נבחרים</span>
+                        </button>
+                    </section>
                 </div>
 
                 <section class="layers-section" aria-labelledby="layersHeading">
@@ -347,10 +575,16 @@
                             <h2 id="layersHeading">שכבות</h2>
                             <span id="furnitureCount" class="section-meta">0 רהיטים</span>
                         </div>
-                        <button type="button" id="layersClearAllBtn" class="btn btn-ghost-danger btn-sm" title="נקה את כל הרהיטים מהחדר">
-                            <span data-icon="trash" data-icon-size="13" aria-hidden="true"></span>
-                            <span>נקה הכל</span>
-                        </button>
+                        <div class="layers-header-actions">
+                            <button type="button" id="layersGroupBtn" class="btn btn-sm" title="קבץ פריטים נבחרים (Ctrl+G)" disabled>
+                                <span data-icon="group" data-icon-size="13" aria-hidden="true"></span>
+                                <span>קבץ</span>
+                            </button>
+                            <button type="button" id="layersClearAllBtn" class="btn btn-ghost-danger btn-sm" title="נקה את כל הרהיטים מהחדר">
+                                <span data-icon="trash" data-icon-size="13" aria-hidden="true"></span>
+                                <span>נקה</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div id="referenceBanner" class="reference-banner">
@@ -364,7 +598,7 @@
                     </div>
 
                     <div id="furnitureList" class="furniture-list" role="list"></div>
-                    <p class="layers-hint desktop-hint">גרור לשינוי שכבה · לחיצה כפולה לעריכה · קליק ימני לתפריט</p>
+                    <p class="layers-hint desktop-hint">גרור לשינוי שכבה או שיוך לקבוצה · Shift+לחיצה לבחירה מרובה</p>
                 </section>
             </aside>
 
@@ -379,7 +613,13 @@
                     <button type="button" id="exitMeasureBtn" class="btn btn-sm">צא (Esc)</button>
                 </div>
 
-                <div class="zoom-hud" role="group" aria-label="שליטה בזום">
+                <div id="placementBanner" class="placement-banner" role="status" aria-live="polite" hidden>
+                    <span data-icon="plus" data-icon-size="15" aria-hidden="true"></span>
+                    <span id="placementBannerText">לחץ בחדר כדי למקם · R לסיבוב</span>
+                    <button type="button" id="cancelPlacementBtn" class="btn btn-sm">ביטול (Esc)</button>
+                </div>
+
+                <div class="zoom-hud" role="group" aria-label="שליטה בזום ובתצוגת הבית">
                     <button type="button" id="zoomOutBtn" class="zoom-btn" title="הקטן תצוגה (−)" aria-label="הקטן תצוגה">
                         <span data-icon="minus" data-icon-size="15" aria-hidden="true"></span>
                     </button>
@@ -389,6 +629,11 @@
                     </button>
                     <button type="button" id="zoomResetFitBtn" class="zoom-btn" title="התאם לחלון (0)" aria-label="התאם לחלון">
                         <span data-icon="maximize" data-icon-size="14" aria-hidden="true"></span>
+                    </button>
+                    <span class="zoom-divider" aria-hidden="true"></span>
+                    <button type="button" id="houseViewToggleBtn" class="zoom-btn zoom-house-btn" aria-pressed="false" title="תצוגת כל הבית / זום אאוט מלא (H או Shift+0)">
+                        <span data-icon="home" data-icon-size="14" aria-hidden="true"></span>
+                        <span>כל הבית</span>
                     </button>
                 </div>
 
@@ -434,6 +679,37 @@
                     </div>
                     <p id="editRotInfo" class="field-hint" hidden></p>
                     <div class="field">
+                        <span class="field-label">צורה (שבירת פינה)</span>
+                        <div class="shape-toggle" role="group" aria-label="צורת הפריט בעריכה">
+                            <button type="button" id="editShapeRectBtn" class="shape-toggle-btn active" aria-pressed="true">מלבן</button>
+                            <button type="button" id="editShapeLBtn" class="shape-toggle-btn" aria-pressed="false">
+                                <span data-icon="cornerCut" data-icon-size="13" aria-hidden="true"></span>
+                                <span>צורת L</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="editCutoutFields" class="cutout-section" hidden>
+                        <div class="cutout-picker-row">
+                            <div id="editCutoutCorners" class="corner-picker-grid" dir="ltr" role="group" aria-label="פינה שבורה בעריכה"></div>
+                            <div class="cutout-dims">
+                                <div class="field">
+                                    <label for="editCutoutW">רוחב חיתוך</label>
+                                    <div class="unit-input">
+                                        <input type="number" id="editCutoutW" min="5" max="1995" step="1" inputmode="decimal" dir="ltr">
+                                        <span class="unit-suffix">ס"מ</span>
+                                    </div>
+                                </div>
+                                <div class="field">
+                                    <label for="editCutoutH">עומק חיתוך</label>
+                                    <div class="unit-input">
+                                        <input type="number" id="editCutoutH" min="5" max="1995" step="1" inputmode="decimal" dir="ltr">
+                                        <span class="unit-suffix">ס"מ</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="field">
                         <span class="field-label">צבע</span>
                         <div class="color-picker-row">
                             <div id="editColorSwatches" class="swatches" role="group" aria-label="בחירת צבע לעריכה"></div>
@@ -451,6 +727,51 @@
                 <div class="modal-footer">
                     <button type="button" class="btn" data-close-modal="editModal">ביטול</button>
                     <button type="submit" id="saveEditBtn" class="btn btn-primary">שמור שינויים</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Add / Rename Room Modal -->
+    <div id="roomModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="roomModalTitle">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="roomModalTitle">הוספת חדר חדש</h2>
+                <button type="button" class="modal-close" data-close-modal="roomModal" aria-label="סגור">
+                    <span data-icon="close" data-icon-size="16" aria-hidden="true"></span>
+                </button>
+            </div>
+            <form id="roomModalForm" novalidate>
+                <div class="modal-body">
+                    <div id="roomModalPresetsWrap">
+                        <span class="field-label">תבניות חדרים מהירות</span>
+                        <div id="roomModalPresets" class="room-modal-presets"></div>
+                    </div>
+                    <div class="field">
+                        <label for="roomModalName">שם החדר</label>
+                        <input type="text" id="roomModalName" placeholder="לדוגמה: סלון" autocomplete="off">
+                    </div>
+                    <div id="roomModalDimsRow" class="form-row-2">
+                        <div class="field">
+                            <label for="roomModalWidth">רוחב</label>
+                            <div class="unit-input">
+                                <input type="number" id="roomModalWidth" min="50" max="2000" step="1" value="400" inputmode="decimal" dir="ltr">
+                                <span class="unit-suffix">ס"מ</span>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="roomModalHeight">אורך</label>
+                            <div class="unit-input">
+                                <input type="number" id="roomModalHeight" min="50" max="2000" step="1" value="300" inputmode="decimal" dir="ltr">
+                                <span class="unit-suffix">ס"מ</span>
+                            </div>
+                        </div>
+                    </div>
+                    <p id="roomModalError" class="form-error" role="alert" hidden></p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn" data-close-modal="roomModal">ביטול</button>
+                    <button type="submit" id="roomModalSubmitBtn" class="btn btn-primary">צור חדר</button>
                 </div>
             </form>
         </div>
@@ -539,19 +860,23 @@
             <div class="modal-body">
                 <table class="shortcuts-table">
                     <tbody>
-                        <tr><td>סיבוב פריט נבחר (90° / −90°)</td><td class="kbd-cell"><span class="kbd">R</span> / <span class="kbd">Shift+R</span></td></tr>
+                        <tr><td>סיבוב פריט / קבוצה / תבנית במיקום</td><td class="kbd-cell"><span class="kbd">R</span> / <span class="kbd">Shift+R</span></td></tr>
                         <tr><td>הזזה מדויקת (1 ס"מ / 10 ס"מ)</td><td class="kbd-cell"><span class="kbd kbd-he">חיצים</span> / <span class="kbd"><bdi>Shift</bdi>+<bdi dir="rtl">חיצים</bdi></span></td></tr>
                         <tr><td>ביטול / ביצוע מחדש</td><td class="kbd-cell"><span class="kbd">Ctrl+Z</span> / <span class="kbd">Ctrl+Y</span></td></tr>
-                        <tr><td>שכפול פריט נבחר</td><td class="kbd-cell"><span class="kbd">Ctrl+D</span></td></tr>
+                        <tr><td>יצירת קבוצה / פירוק קבוצה</td><td class="kbd-cell"><span class="kbd">Ctrl+G</span> / <span class="kbd">Ctrl+Shift+G</span></td></tr>
+                        <tr><td>בחירת כל הפריטים בחדר</td><td class="kbd-cell"><span class="kbd">Ctrl+A</span></td></tr>
+                        <tr><td>הזזת פריט נעול בלי לפתוח נעילה</td><td class="kbd-cell"><span class="kbd"><bdi>Alt</bdi>+<bdi dir="rtl">גרירה</bdi></span></td></tr>
+                        <tr><td>תצוגת כל הבית / חזרה לחדר</td><td class="kbd-cell"><span class="kbd">H</span> / <span class="kbd">Shift+0</span></td></tr>
+                        <tr><td>שכפול פריט או קבוצה נבחרת</td><td class="kbd-cell"><span class="kbd">Ctrl+D</span></td></tr>
                         <tr><td>נעל / בטל נעילה</td><td class="kbd-cell"><span class="kbd">Ctrl+L</span></td></tr>
                         <tr><td>שמירת מצב נוכחי כשכבת ייחוס</td><td class="kbd-cell"><span class="kbd">Ctrl+S</span></td></tr>
                         <tr><td>העלאה / הורדה בשכבות</td><td class="kbd-cell"><span class="kbd">Ctrl+]</span> / <span class="kbd">Ctrl+[</span></td></tr>
-                        <tr><td>מחיקת פריט נבחר</td><td class="kbd-cell"><span class="kbd">Delete</span></td></tr>
+                        <tr><td>מחיקת פריט / קבוצה נבחרת</td><td class="kbd-cell"><span class="kbd">Delete</span></td></tr>
                         <tr><td>החלפת מצב מדידה</td><td class="kbd-cell"><span class="kbd">M</span></td></tr>
                         <tr><td>התאמת התצוגה לחלון</td><td class="kbd-cell"><span class="kbd">0</span></td></tr>
                         <tr><td>הגדלה / הקטנה של התצוגה</td><td class="kbd-cell"><span class="kbd">+</span> / <span class="kbd">−</span></td></tr>
                         <tr><td>ביטול הצמדה זמני בזמן גרירה</td><td class="kbd-cell"><span class="kbd">Shift</span></td></tr>
-                        <tr><td>חזרה לבחירה / סגירת חלון</td><td class="kbd-cell"><span class="kbd">Escape</span></td></tr>
+                        <tr><td>חזרה לבחירה / ביטול מיקום / סגירה</td><td class="kbd-cell"><span class="kbd">Escape</span></td></tr>
                     </tbody>
                 </table>
             </div>
@@ -577,6 +902,12 @@
             </span>
             <span class="menu-shortcut shortcut-he">לחיצה כפולה</span>
         </button>
+        <button type="button" class="context-menu-item" role="menuitem" data-ctx="toggle-cutout">
+            <span class="menu-label">
+                <span data-icon="cornerCut" data-icon-size="15" aria-hidden="true"></span>
+                <span id="ctxCutoutLabel">שבירת פינה (צורת L)</span>
+            </span>
+        </button>
         <button type="button" class="context-menu-item" role="menuitem" data-ctx="duplicate">
             <span class="menu-label">
                 <span data-icon="copy" data-icon-size="15" aria-hidden="true"></span>
@@ -590,6 +921,33 @@
                 <span>סובב 90°</span>
             </span>
             <span class="menu-shortcut">R</span>
+        </button>
+        <div class="context-menu-separator" role="separator"></div>
+        <button type="button" class="context-menu-item" role="menuitem" data-ctx="group">
+            <span class="menu-label">
+                <span data-icon="group" data-icon-size="15" aria-hidden="true"></span>
+                <span>קבץ נבחרים</span>
+            </span>
+            <span class="menu-shortcut">Ctrl+G</span>
+        </button>
+        <button type="button" class="context-menu-item" role="menuitem" data-ctx="select-group">
+            <span class="menu-label">
+                <span data-icon="group" data-icon-size="15" aria-hidden="true"></span>
+                <span>בחר קבוצה</span>
+            </span>
+        </button>
+        <button type="button" class="context-menu-item" role="menuitem" data-ctx="remove-from-group">
+            <span class="menu-label">
+                <span data-icon="ungroup" data-icon-size="15" aria-hidden="true"></span>
+                <span>הוצא מקבוצה</span>
+            </span>
+        </button>
+        <button type="button" class="context-menu-item" role="menuitem" data-ctx="ungroup">
+            <span class="menu-label">
+                <span data-icon="ungroup" data-icon-size="15" aria-hidden="true"></span>
+                <span>פרק קבוצה</span>
+            </span>
+            <span class="menu-shortcut">Ctrl+Shift+G</span>
         </button>
         <div class="context-menu-separator" role="separator"></div>
         <button type="button" class="context-menu-item" role="menuitem" data-ctx="front">
@@ -641,6 +999,20 @@
                 <span data-icon="tableImport" data-icon-size="15" aria-hidden="true"></span>
                 <span>ייבוא רשימת רהיטים</span>
             </span>
+        </button>
+        <button type="button" class="context-menu-item" role="menuitem" data-canvas-ctx="select-all">
+            <span class="menu-label">
+                <span data-icon="group" data-icon-size="15" aria-hidden="true"></span>
+                <span>בחר הכל</span>
+            </span>
+            <span class="menu-shortcut">Ctrl+A</span>
+        </button>
+        <button type="button" class="context-menu-item" role="menuitem" data-canvas-ctx="house-view">
+            <span class="menu-label">
+                <span data-icon="home" data-icon-size="15" aria-hidden="true"></span>
+                <span>תצוגת כל הבית</span>
+            </span>
+            <span class="menu-shortcut">H</span>
         </button>
         <div class="context-menu-separator" role="separator"></div>
         <button type="button" class="context-menu-item" role="menuitem" data-canvas-ctx="save-ref">

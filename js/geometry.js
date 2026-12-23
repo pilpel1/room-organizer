@@ -1,4 +1,4 @@
-import { FURNITURE_LIMITS } from './constants.js';
+import { CUTOUT_CORNERS, FURNITURE_LIMITS } from './constants.js';
 
 /**
  * Pure geometry, snapping, resizing, measurement, placement, and formatting helpers.
@@ -79,9 +79,273 @@ export function rotateFurnitureInRoom(item, room, deltaDeg = 90) {
     return { ok: true, rotation: newRotation, x, y };
 }
 
-export function pointInFurniture(pxCm, pyCm, item) {
+export function normalizeCutout(cutout, width, height, minSize = FURNITURE_LIMITS.min) {
+    if (!cutout || typeof cutout !== 'object') return null;
+    const corner = CUTOUT_CORNERS.includes(cutout.corner) ? cutout.corner : null;
+    if (!corner) return null;
+    const w = Number(width);
+    const h = Number(height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < minSize * 2 || h < minSize * 2) {
+        return null;
+    }
+    const cw = Number(cutout.width);
+    const ch = Number(cutout.height);
+    if (!Number.isFinite(cw) || !Number.isFinite(ch)) return null;
+    return {
+        corner,
+        width: round1(clamp(cw, minSize, w - minSize)),
+        height: round1(clamp(ch, minSize, h - minSize))
+    };
+}
+
+export function getEffectiveCutout(item) {
+    if (!item || !item.cutout) return null;
+    const base = normalizeCutout(item.cutout, item.width, item.height);
+    if (!base) return null;
+    const rot = normalizeRotation(item.rotation || 0);
+    const steps = (rot / 90) % 4;
+    const cornerIdx = CUTOUT_CORNERS.indexOf(base.corner);
+    const nextCorner = CUTOUT_CORNERS[(cornerIdx + steps) % 4];
+    const swapped = rot === 90 || rot === 270;
+    return {
+        corner: nextCorner,
+        width: swapped ? base.height : base.width,
+        height: swapped ? base.width : base.height
+    };
+}
+
+export function effectiveCutoutToLocal(effCutout, rotation, localWidth, localHeight) {
+    if (!effCutout || typeof effCutout !== 'object') return null;
+    const cornerIdx = CUTOUT_CORNERS.indexOf(effCutout.corner);
+    if (cornerIdx === -1) return null;
+    const rot = normalizeRotation(rotation || 0);
+    const steps = (rot / 90) % 4;
+    const localCorner = CUTOUT_CORNERS[(cornerIdx - steps + 4) % 4];
+    const swapped = rot === 90 || rot === 270;
+    return normalizeCutout({
+        corner: localCorner,
+        width: swapped ? effCutout.height : effCutout.width,
+        height: swapped ? effCutout.width : effCutout.height
+    }, localWidth, localHeight);
+}
+
+function makeRect(left, top, right, bottom) {
+    const width = round1(right - left);
+    const height = round1(bottom - top);
+    return {
+        left: round1(left),
+        top: round1(top),
+        right: round1(right),
+        bottom: round1(bottom),
+        width,
+        height,
+        cx: round1(left + width / 2),
+        cy: round1(top + height / 2)
+    };
+}
+
+export function getFurnitureRects(item) {
     const b = getFurnitureBounds(item);
-    return pxCm >= b.left && pxCm <= b.right && pyCm >= b.top && pyCm <= b.bottom;
+    const effCutout = getEffectiveCutout(item);
+    if (!effCutout) return [b];
+
+    const { left, top, right, bottom } = b;
+    const cw = effCutout.width;
+    const ch = effCutout.height;
+
+    switch (effCutout.corner) {
+        case 'top-left':
+            return [
+                makeRect(left + cw, top, right, bottom),
+                makeRect(left, top + ch, left + cw, bottom)
+            ];
+        case 'top-right':
+            return [
+                makeRect(left, top, right - cw, bottom),
+                makeRect(right - cw, top + ch, right, bottom)
+            ];
+        case 'bottom-right':
+            return [
+                makeRect(left, top, right - cw, bottom),
+                makeRect(right - cw, top, right, bottom - ch)
+            ];
+        case 'bottom-left':
+            return [
+                makeRect(left + cw, top, right, bottom),
+                makeRect(left, top, left + cw, bottom - ch)
+            ];
+        default:
+            return [b];
+    }
+}
+
+export function getLargestFurnitureRect(item) {
+    const rects = getFurnitureRects(item);
+    if (rects.length === 1) return rects[0];
+    return rects.reduce((best, cur) => (cur.width * cur.height > best.width * best.height ? cur : best), rects[0]);
+}
+
+export function getInnerCornerPoint(item) {
+    const effCutout = getEffectiveCutout(item);
+    if (!effCutout) return null;
+    const b = getFurnitureBounds(item);
+    switch (effCutout.corner) {
+        case 'top-left':
+            return { x: round1(b.left + effCutout.width), y: round1(b.top + effCutout.height), corner: effCutout.corner };
+        case 'top-right':
+            return { x: round1(b.right - effCutout.width), y: round1(b.top + effCutout.height), corner: effCutout.corner };
+        case 'bottom-right':
+            return { x: round1(b.right - effCutout.width), y: round1(b.bottom - effCutout.height), corner: effCutout.corner };
+        case 'bottom-left':
+            return { x: round1(b.left + effCutout.width), y: round1(b.bottom - effCutout.height), corner: effCutout.corner };
+        default:
+            return null;
+    }
+}
+
+export function getFurniturePolygon(item) {
+    const b = getFurnitureBounds(item);
+    const effCutout = getEffectiveCutout(item);
+    const { left, top, right, bottom } = b;
+    if (!effCutout) {
+        return [
+            { x: left, y: top },
+            { x: right, y: top },
+            { x: right, y: bottom },
+            { x: left, y: bottom }
+        ];
+    }
+
+    const cw = effCutout.width;
+    const ch = effCutout.height;
+    switch (effCutout.corner) {
+        case 'top-left':
+            return [
+                { x: round1(left + cw), y: top },
+                { x: right, y: top },
+                { x: right, y: bottom },
+                { x: left, y: bottom },
+                { x: left, y: round1(top + ch) },
+                { x: round1(left + cw), y: round1(top + ch) }
+            ];
+        case 'top-right':
+            return [
+                { x: left, y: top },
+                { x: round1(right - cw), y: top },
+                { x: round1(right - cw), y: round1(top + ch) },
+                { x: right, y: round1(top + ch) },
+                { x: right, y: bottom },
+                { x: left, y: bottom }
+            ];
+        case 'bottom-right':
+            return [
+                { x: left, y: top },
+                { x: right, y: top },
+                { x: right, y: round1(bottom - ch) },
+                { x: round1(right - cw), y: round1(bottom - ch) },
+                { x: round1(right - cw), y: bottom },
+                { x: left, y: bottom }
+            ];
+        case 'bottom-left':
+            return [
+                { x: left, y: top },
+                { x: right, y: top },
+                { x: right, y: bottom },
+                { x: round1(left + cw), y: bottom },
+                { x: round1(left + cw), y: round1(bottom - ch) },
+                { x: left, y: round1(bottom - ch) }
+            ];
+        default:
+            return [
+                { x: left, y: top },
+                { x: right, y: top },
+                { x: right, y: bottom },
+                { x: left, y: bottom }
+            ];
+    }
+}
+
+export function computeResizedCutout(
+    item,
+    pointerCm,
+    room,
+    others = [],
+    { snapEnabled = true, gridSnapCm = 5, snapThresholdCm = 7, minSize = FURNITURE_LIMITS.min } = {}
+) {
+    const effCutout = getEffectiveCutout(item);
+    if (!effCutout) return { cutout: null, guides: [] };
+
+    const b = getFurnitureBounds(item);
+    const minX = b.left + minSize;
+    const maxX = b.right - minSize;
+    const minY = b.top + minSize;
+    const maxY = b.bottom - minSize;
+
+    const step = Math.max(1, Number(gridSnapCm) || 1);
+    const guides = [];
+
+    const snapCoord = (rawVal, axis, lo, hi, originOffset) => {
+        const clamped = clamp(rawVal, lo, hi);
+        if (!snapEnabled) return { val: round1(clamped), guide: null };
+
+        let best = null;
+        const consider = (target, guide) => {
+            if (target < lo || target > hi) return;
+            const abs = Math.abs(rawVal - target);
+            if (abs <= snapThresholdCm && (!best || abs < best.abs)) {
+                best = { abs, val: target, guide };
+            }
+        };
+
+        if (axis === 'x') {
+            consider(b.cx, { axis: 'x', posCm: round1(b.cx), startCm: b.top, endCm: b.bottom });
+            for (const other of others) {
+                if (!other || other.id === item.id) continue;
+                const ob = getFurnitureBounds(other);
+                consider(ob.left, { axis: 'x', posCm: round1(ob.left), startCm: Math.min(b.top, ob.top), endCm: Math.max(b.bottom, ob.bottom) });
+                consider(ob.right, { axis: 'x', posCm: round1(ob.right), startCm: Math.min(b.top, ob.top), endCm: Math.max(b.bottom, ob.bottom) });
+            }
+        } else {
+            consider(b.cy, { axis: 'y', posCm: round1(b.cy), startCm: b.left, endCm: b.right });
+            for (const other of others) {
+                if (!other || other.id === item.id) continue;
+                const ob = getFurnitureBounds(other);
+                consider(ob.top, { axis: 'y', posCm: round1(ob.top), startCm: Math.min(b.left, ob.left), endCm: Math.max(b.right, ob.right) });
+                consider(ob.bottom, { axis: 'y', posCm: round1(ob.bottom), startCm: Math.min(b.left, ob.left), endCm: Math.max(b.right, ob.right) });
+            }
+        }
+
+        if (best) return { val: round1(best.val), guide: best.guide };
+        const snappedRel = Math.round((clamped - originOffset) / step) * step;
+        return { val: round1(clamp(originOffset + snappedRel, lo, hi)), guide: null };
+    };
+
+    const isLeftCut = effCutout.corner === 'top-left' || effCutout.corner === 'bottom-left';
+    const isTopCut = effCutout.corner === 'top-left' || effCutout.corner === 'top-right';
+
+    const sx = snapCoord(pointerCm.x, 'x', minX, maxX, isLeftCut ? b.left : b.right);
+    const sy = snapCoord(pointerCm.y, 'y', minY, maxY, isTopCut ? b.top : b.bottom);
+    if (sx.guide) guides.push(sx.guide);
+    if (sy.guide) guides.push(sy.guide);
+
+    const effW = isLeftCut ? sx.val - b.left : b.right - sx.val;
+    const effH = isTopCut ? sy.val - b.top : b.bottom - sy.val;
+
+    void room;
+    return {
+        cutout: effectiveCutoutToLocal(
+            { corner: effCutout.corner, width: effW, height: effH },
+            item.rotation || 0,
+            item.width,
+            item.height
+        ),
+        guides
+    };
+}
+
+export function pointInFurniture(pxCm, pyCm, item) {
+    const rects = getFurnitureRects(item);
+    return rects.some(r => pxCm >= r.left && pxCm <= r.right && pyCm >= r.top && pyCm <= r.bottom);
 }
 
 export function findFurnitureAtPoint(furnitureList, pxCm, pyCm) {
@@ -99,7 +363,7 @@ export function computeSnappedPosition(
     item,
     others,
     room,
-    { snapEnabled = true, gridSnapCm = 5, snapThresholdCm = 7 } = {}
+    { snapEnabled = true, gridSnapCm = 5, snapThresholdCm = 7, ignoreIds = null } = {}
 ) {
     const { width: effW, height: effH } = getEffectiveSize(item);
     const maxX = Math.max(0, room.width - effW);
@@ -112,6 +376,10 @@ export function computeSnappedPosition(
             guides: []
         };
     }
+
+    const skipSet = ignoreIds
+        ? (ignoreIds instanceof Set ? ignoreIds : new Set(ignoreIds))
+        : null;
 
     let bestX = null;
     let bestY = null;
@@ -137,6 +405,8 @@ export function computeSnappedPosition(
     const selfBottom = rawY + effH;
     const selfCy = rawY + effH / 2;
 
+    const selfInner = item.cutout ? getInnerCornerPoint({ ...item, x: rawX, y: rawY }) : null;
+
     // Wall & room centerline snapping
     considerX(selfLeft - 0, 0, { axis: 'x', posCm: 0, startCm: 0, endCm: room.height });
     considerX(selfRight - room.width, room.width - effW, { axis: 'x', posCm: room.width, startCm: 0, endCm: room.height });
@@ -156,16 +426,45 @@ export function computeSnappedPosition(
         endCm: room.width
     });
 
-    // Neighbor snapping (edges and centers)
+    if (selfInner) {
+        const innerRelX = selfInner.x - rawX;
+        const innerRelY = selfInner.y - rawY;
+        considerX(selfInner.x - room.width / 2, room.width / 2 - innerRelX, {
+            axis: 'x',
+            posCm: round1(room.width / 2),
+            startCm: 0,
+            endCm: room.height
+        });
+        considerY(selfInner.y - room.height / 2, room.height / 2 - innerRelY, {
+            axis: 'y',
+            posCm: round1(room.height / 2),
+            startCm: 0,
+            endCm: room.width
+        });
+    }
+
+    // Neighbor snapping (edges, centers, and inner cutout edges)
     for (const other of others) {
-        if (!other || other.id === item.id) continue;
+        if (!other || other.id === item.id || (skipSet && skipSet.has(other.id))) continue;
         const ob = getFurnitureBounds(other);
+        const oInner = other.cutout ? getInnerCornerPoint(other) : null;
 
         const xAnchors = [
             { pos: ob.left, targets: [[selfLeft, ob.left], [selfRight, ob.left - effW], [selfCx, ob.left - effW / 2]] },
             { pos: ob.right, targets: [[selfLeft, ob.right], [selfRight, ob.right - effW], [selfCx, ob.right - effW / 2]] },
             { pos: ob.cx, targets: [[selfCx, ob.cx - effW / 2]] }
         ];
+        if (selfInner) {
+            const innerRelX = selfInner.x - rawX;
+            xAnchors[0].targets.push([selfInner.x, ob.left - innerRelX]);
+            xAnchors[1].targets.push([selfInner.x, ob.right - innerRelX]);
+        }
+        if (oInner) {
+            xAnchors.push({
+                pos: oInner.x,
+                targets: [[selfLeft, oInner.x], [selfRight, oInner.x - effW]]
+            });
+        }
 
         for (const anchor of xAnchors) {
             for (const [selfVal, snappedX] of anchor.targets) {
@@ -184,6 +483,17 @@ export function computeSnappedPosition(
             { pos: ob.bottom, targets: [[selfTop, ob.bottom], [selfBottom, ob.bottom - effH], [selfCy, ob.bottom - effH / 2]] },
             { pos: ob.cy, targets: [[selfCy, ob.cy - effH / 2]] }
         ];
+        if (selfInner) {
+            const innerRelY = selfInner.y - rawY;
+            yAnchors[0].targets.push([selfInner.y, ob.top - innerRelY]);
+            yAnchors[1].targets.push([selfInner.y, ob.bottom - innerRelY]);
+        }
+        if (oInner) {
+            yAnchors.push({
+                pos: oInner.y,
+                targets: [[selfTop, oInner.y], [selfBottom, oInner.y - effH]]
+            });
+        }
 
         for (const anchor of yAnchors) {
             for (const [selfVal, snappedY] of anchor.targets) {
@@ -355,7 +665,7 @@ export function snapRulerPoint(
         return { x: round1(x), y: round1(y), snapped: false };
     }
 
-    // 1. Check room corners & furniture corners first (highest priority)
+    // 1. Check room corners & furniture corners first (highest priority, incl. inner L-corners)
     const corners = [
         { x: 0, y: 0 },
         { x: room.width, y: 0 },
@@ -363,13 +673,9 @@ export function snapRulerPoint(
         { x: room.width, y: room.height }
     ];
     for (const item of furniture) {
-        const b = getFurnitureBounds(item);
-        corners.push(
-            { x: b.left, y: b.top },
-            { x: b.right, y: b.top },
-            { x: b.left, y: b.bottom },
-            { x: b.right, y: b.bottom }
-        );
+        for (const pt of getFurniturePolygon(item)) {
+            corners.push(pt);
+        }
     }
 
     let bestCorner = null;
@@ -383,7 +689,7 @@ export function snapRulerPoint(
         return { x: round1(bestCorner.x), y: round1(bestCorner.y), snapped: true };
     }
 
-    // 2. Snap axes independently to walls or furniture edges
+    // 2. Snap axes independently to walls or furniture edges (incl. inner cutout edges)
     let bestX = null;
     let bestY = null;
     const considerX = (tx) => {
@@ -405,6 +711,11 @@ export function snapRulerPoint(
         considerX(b.right);
         considerY(b.top);
         considerY(b.bottom);
+        const inner = item.cutout ? getInnerCornerPoint(item) : null;
+        if (inner) {
+            considerX(inner.x);
+            considerY(inner.y);
+        }
     }
 
     const step = Math.max(1, Number(gridSnapCm) || 1);
@@ -439,10 +750,7 @@ export function computePointDistance(p1, p2) {
     };
 }
 
-export function computeFurnitureDistance(a, b) {
-    const ba = getFurnitureBounds(a);
-    const bb = getFurnitureBounds(b);
-
+function computeRectPairDistance(ba, bb) {
     const horizontalGap = Math.max(0, bb.left - ba.right, ba.left - bb.right);
     const verticalGap = Math.max(0, bb.top - ba.bottom, ba.top - bb.bottom);
     const overlapping = ba.left < bb.right && ba.right > bb.left && ba.top < bb.bottom && ba.bottom > bb.top;
@@ -474,8 +782,6 @@ export function computeFurnitureDistance(a, b) {
     }
 
     const edgeDistance = round1(overlapping ? 0 : Math.hypot(x2 - x1, y2 - y1));
-    const centerDistance = round1(Math.hypot(bb.cx - ba.cx, bb.cy - ba.cy));
-
     return {
         x1: round1(x1),
         y1: round1(y1),
@@ -484,9 +790,32 @@ export function computeFurnitureDistance(a, b) {
         edgeDistance,
         overlapping,
         horizontalGap: round1(horizontalGap),
-        verticalGap: round1(verticalGap),
-        centerDistance
+        verticalGap: round1(verticalGap)
     };
+}
+
+export function computeFurnitureDistance(a, b) {
+    const ba = getFurnitureBounds(a);
+    const bb = getFurnitureBounds(b);
+    const centerDistance = round1(Math.hypot(bb.cx - ba.cx, bb.cy - ba.cy));
+
+    const rectsA = getFurnitureRects(a);
+    const rectsB = getFurnitureRects(b);
+
+    let best = null;
+    for (const ra of rectsA) {
+        for (const rb of rectsB) {
+            const d = computeRectPairDistance(ra, rb);
+            if (d.overlapping) {
+                return { ...d, centerDistance };
+            }
+            if (!best || d.edgeDistance < best.edgeDistance) {
+                best = d;
+            }
+        }
+    }
+
+    return { ...(best || computeRectPairDistance(ba, bb)), centerDistance };
 }
 
 export function computePlacementPositions(items, room, strategy = 'grid', existingFurniture = []) {
@@ -495,7 +824,12 @@ export function computePlacementPositions(items, room, strategy = 'grid', existi
     const results = [];
 
     if (strategy === 'grid') {
-        const occupied = existingFurniture.map(f => getFurnitureBounds(f));
+        const occupied = [];
+        for (const f of existingFurniture) {
+            for (const r of getFurnitureRects(f)) {
+                occupied.push(r);
+            }
+        }
         const rectsOverlap = (x, y, w, h) => {
             const pad = 4;
             return occupied.some(b =>
@@ -531,7 +865,9 @@ export function computePlacementPositions(items, room, strategy = 'grid', existi
             if (item.hasExplicitPos && Number.isFinite(item.x) && Number.isFinite(item.y)) {
                 const pos = clampFurnitureToRoom(item, room);
                 results.push(pos);
-                occupied.push(getFurnitureBounds({ ...item, ...pos }));
+                for (const r of getFurnitureRects({ ...item, ...pos })) {
+                    occupied.push(r);
+                }
                 continue;
             }
 
@@ -564,7 +900,9 @@ export function computePlacementPositions(items, room, strategy = 'grid', existi
                 room
             );
             results.push(pos);
-            occupied.push(getFurnitureBounds({ ...item, ...pos }));
+            for (const r of getFurnitureRects({ ...item, ...pos })) {
+                occupied.push(r);
+            }
         }
         return results;
     }
@@ -652,3 +990,274 @@ export function formatCount(n, singular, plural) {
 export function ltrIsolate(str) {
     return `\u2066${str}\u2069`;
 }
+
+// --- Group / Multi-Item Geometry ---
+
+export function getMultiBounds(items) {
+    if (!Array.isArray(items) || items.length === 0) return null;
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const item of items) {
+        const b = getFurnitureBounds(item);
+        if (b.left < left) left = b.left;
+        if (b.top < top) top = b.top;
+        if (b.right > right) right = b.right;
+        if (b.bottom > bottom) bottom = b.bottom;
+    }
+    return makeRect(left, top, right, bottom);
+}
+
+export function clampGroupDelta(items, dx, dy, room) {
+    const b = getMultiBounds(items);
+    if (!b) return { dx: 0, dy: 0 };
+    const minDx = -b.left;
+    const maxDx = Math.max(minDx, room.width - b.right);
+    const minDy = -b.top;
+    const maxDy = Math.max(minDy, room.height - b.bottom);
+    return {
+        dx: round1(clamp(dx, minDx, maxDx)),
+        dy: round1(clamp(dy, minDy, maxDy))
+    };
+}
+
+export function computeGroupSnappedDelta(
+    items,
+    rawDx,
+    rawDy,
+    allFurniture,
+    room,
+    { snapEnabled = true, gridSnapCm = 5, snapThresholdCm = 7 } = {}
+) {
+    const b = getMultiBounds(items);
+    if (!b) return { dx: 0, dy: 0, guides: [] };
+
+    const ignoreIds = new Set(items.map(it => it.id));
+    const virtualItem = {
+        id: '__group__',
+        width: b.width,
+        height: b.height,
+        rotation: 0,
+        x: b.left,
+        y: b.top
+    };
+    const snapped = computeSnappedPosition(
+        b.left + rawDx,
+        b.top + rawDy,
+        virtualItem,
+        allFurniture,
+        room,
+        { snapEnabled, gridSnapCm, snapThresholdCm, ignoreIds }
+    );
+    const clamped = clampGroupDelta(items, snapped.x - b.left, snapped.y - b.top, room);
+    return {
+        dx: clamped.dx,
+        dy: clamped.dy,
+        guides: snapped.guides
+    };
+}
+
+export function rotateGroupInRoom(items, room, deltaDeg = 90) {
+    if (!Array.isArray(items) || items.length === 0) return { ok: false, reason: 'empty' };
+    const gb = getMultiBounds(items);
+    const steps = (normalizeRotation(deltaDeg) / 90) % 4;
+    if (steps === 0) {
+        return {
+            ok: true,
+            updates: items.map(it => ({ id: it.id, x: it.x, y: it.y, rotation: normalizeRotation(it.rotation || 0) }))
+        };
+    }
+
+    const rotated = items.map((item) => {
+        const ob = getFurnitureBounds(item);
+        let vx = ob.cx - gb.cx;
+        let vy = ob.cy - gb.cy;
+        for (let s = 0; s < steps; s++) {
+            const nextVx = -vy;
+            const nextVy = vx;
+            vx = nextVx;
+            vy = nextVy;
+        }
+        const ncx = gb.cx + vx;
+        const ncy = gb.cy + vy;
+        const rotation = normalizeRotation((item.rotation || 0) + steps * 90);
+        const eff = getEffectiveSize({ width: item.width, height: item.height, rotation });
+        return {
+            id: item.id,
+            x: ncx - eff.width / 2,
+            y: ncy - eff.height / 2,
+            effW: eff.width,
+            effH: eff.height,
+            rotation
+        };
+    });
+
+    let minL = Infinity;
+    let minT = Infinity;
+    let maxR = -Infinity;
+    let maxB = -Infinity;
+    for (const r of rotated) {
+        if (r.x < minL) minL = r.x;
+        if (r.y < minT) minT = r.y;
+        if (r.x + r.effW > maxR) maxR = r.x + r.effW;
+        if (r.y + r.effH > maxB) maxB = r.y + r.effH;
+    }
+
+    if (maxR - minL > room.width + 0.01 || maxB - minT > room.height + 0.01) {
+        return { ok: false, reason: 'too_large' };
+    }
+
+    let shiftX = 0;
+    let shiftY = 0;
+    if (minL < 0) shiftX = -minL;
+    else if (maxR > room.width) shiftX = room.width - maxR;
+    if (minT < 0) shiftY = -minT;
+    else if (maxB > room.height) shiftY = room.height - maxB;
+
+    return {
+        ok: true,
+        updates: rotated.map(r => ({
+            id: r.id,
+            x: round1(clamp(r.x + shiftX, 0, Math.max(0, room.width - r.effW))),
+            y: round1(clamp(r.y + shiftY, 0, Math.max(0, room.height - r.effH))),
+            rotation: r.rotation
+        }))
+    };
+}
+
+export function itemIntersectsRect(item, rect) {
+    const rects = getFurnitureRects(item);
+    return rects.some(r =>
+        r.left < rect.right &&
+        r.right > rect.left &&
+        r.top < rect.bottom &&
+        r.bottom > rect.top
+    );
+}
+
+// --- Whole-House Geometry ---
+
+export function getHouseBounds(rooms) {
+    if (!Array.isArray(rooms) || rooms.length === 0) {
+        return makeRect(0, 0, 400, 300);
+    }
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const entry of rooms) {
+        const rx = Number(entry.houseX) || 0;
+        const ry = Number(entry.houseY) || 0;
+        const rw = Number(entry.room?.width) || 0;
+        const rh = Number(entry.room?.height) || 0;
+        if (rx < left) left = rx;
+        if (ry < top) top = ry;
+        if (rx + rw > right) right = rx + rw;
+        if (ry + rh > bottom) bottom = ry + rh;
+    }
+    return makeRect(left, top, right, bottom);
+}
+
+export function computeSnappedRoomPosition(
+    rawX,
+    rawY,
+    movingRoom,
+    otherRooms,
+    { snapEnabled = true, gridSnapCm = 10, snapThresholdCm = 20 } = {}
+) {
+    const rw = Number(movingRoom.room?.width) || 0;
+    const rh = Number(movingRoom.room?.height) || 0;
+    if (!snapEnabled) {
+        return { x: round1(rawX), y: round1(rawY), guides: [] };
+    }
+
+    let bestX = null;
+    let bestY = null;
+
+    const considerX = (delta, targetX, guide) => {
+        const abs = Math.abs(delta);
+        if (abs <= snapThresholdCm && (!bestX || abs < bestX.abs)) {
+            bestX = { abs, value: targetX, guide };
+        }
+    };
+    const considerY = (delta, targetY, guide) => {
+        const abs = Math.abs(delta);
+        if (abs <= snapThresholdCm && (!bestY || abs < bestY.abs)) {
+            bestY = { abs, value: targetY, guide };
+        }
+    };
+
+    const selfLeft = rawX;
+    const selfRight = rawX + rw;
+    const selfTop = rawY;
+    const selfBottom = rawY + rh;
+
+    for (const other of otherRooms || []) {
+        if (!other || other.id === movingRoom.id) continue;
+        const ox = Number(other.houseX) || 0;
+        const oy = Number(other.houseY) || 0;
+        const ow = Number(other.room?.width) || 0;
+        const oh = Number(other.room?.height) || 0;
+        const oLeft = ox;
+        const oRight = ox + ow;
+        const oTop = oy;
+        const oBottom = oy + oh;
+
+        const minSpanY = Math.min(selfTop, oTop);
+        const maxSpanY = Math.max(selfBottom, oBottom);
+        considerX(selfLeft - oRight, oRight, { axis: 'x', posCm: round1(oRight), startCm: round1(minSpanY), endCm: round1(maxSpanY) });
+        considerX(selfRight - oLeft, oLeft - rw, { axis: 'x', posCm: round1(oLeft), startCm: round1(minSpanY), endCm: round1(maxSpanY) });
+        considerX(selfLeft - oLeft, oLeft, { axis: 'x', posCm: round1(oLeft), startCm: round1(minSpanY), endCm: round1(maxSpanY) });
+        considerX(selfRight - oRight, oRight - rw, { axis: 'x', posCm: round1(oRight), startCm: round1(minSpanY), endCm: round1(maxSpanY) });
+
+        const minSpanX = Math.min(selfLeft, oLeft);
+        const maxSpanX = Math.max(selfRight, oRight);
+        considerY(selfTop - oBottom, oBottom, { axis: 'y', posCm: round1(oBottom), startCm: round1(minSpanX), endCm: round1(maxSpanX) });
+        considerY(selfBottom - oTop, oTop - rh, { axis: 'y', posCm: round1(oTop), startCm: round1(minSpanX), endCm: round1(maxSpanX) });
+        considerY(selfTop - oTop, oTop, { axis: 'y', posCm: round1(oTop), startCm: round1(minSpanX), endCm: round1(maxSpanX) });
+        considerY(selfBottom - oBottom, oBottom - rh, { axis: 'y', posCm: round1(oBottom), startCm: round1(minSpanX), endCm: round1(maxSpanX) });
+    }
+
+    const step = Math.max(1, Number(gridSnapCm) || 10);
+    const finalX = round1(bestX ? bestX.value : Math.round(rawX / step) * step);
+    const finalY = round1(bestY ? bestY.value : Math.round(rawY / step) * step);
+
+    const guides = [];
+    if (bestX) {
+        guides.push({
+            ...bestX.guide,
+            startCm: round1(Math.min(bestX.guide.startCm, finalY)),
+            endCm: round1(Math.max(bestX.guide.endCm, finalY + rh))
+        });
+    }
+    if (bestY) {
+        guides.push({
+            ...bestY.guide,
+            startCm: round1(Math.min(bestY.guide.startCm, finalX)),
+            endCm: round1(Math.max(bestY.guide.endCm, finalX + rw))
+        });
+    }
+    return { x: finalX, y: finalY, guides };
+}
+
+export function findNextRoomPosition(newSize, existingRooms) {
+    void newSize;
+    if (!Array.isArray(existingRooms) || existingRooms.length === 0) {
+        return { x: 0, y: 0 };
+    }
+    let rightmost = existingRooms[0];
+    let maxRight = (Number(rightmost.houseX) || 0) + (Number(rightmost.room?.width) || 0);
+    for (const r of existingRooms) {
+        const right = (Number(r.houseX) || 0) + (Number(r.room?.width) || 0);
+        if (right > maxRight) {
+            maxRight = right;
+            rightmost = r;
+        }
+    }
+    return {
+        x: round1(maxRight),
+        y: round1(Number(rightmost.houseY) || 0)
+    };
+}
+

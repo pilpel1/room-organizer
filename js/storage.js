@@ -1,15 +1,17 @@
 import {
     DEFAULT_ROOM,
+    DEFAULT_ROOM_NAME,
     DEFAULT_SETTINGS,
     FURNITURE_LIMITS,
+    LEGACY_STORAGE_KEY,
     ROOM_LIMITS,
     SCHEMA_VERSION,
     STORAGE_KEY
 } from './constants.js';
-import { clamp, normalizeRotation, round1 } from './geometry.js';
-import { createFurnitureItem } from './state.js';
+import { clamp, normalizeCutout, normalizeRotation, round1 } from './geometry.js';
+import { createFurnitureItem, createGroupItem, createRoomEntry } from './state.js';
 
-function normalizeStoredFurnitureList(list) {
+function normalizeStoredFurnitureList(list, validGroupIds = null) {
     if (!Array.isArray(list)) return [];
     const result = [];
     for (let i = 0; i < list.length; i++) {
@@ -21,14 +23,80 @@ function normalizeStoredFurnitureList(list) {
         if (w < FURNITURE_LIMITS.min || w > FURNITURE_LIMITS.max) continue;
         if (h < FURNITURE_LIMITS.min || h > FURNITURE_LIMITS.max) continue;
 
+        const cleanW = round1(w);
+        const cleanH = round1(h);
+        const groupId = typeof raw.groupId === 'string' && raw.groupId.trim() &&
+            (!validGroupIds || validGroupIds.has(raw.groupId.trim()))
+            ? raw.groupId.trim()
+            : null;
+
         result.push(createFurnitureItem({
             ...raw,
-            width: round1(w),
-            height: round1(h),
-            rotation: normalizeRotation(Number(raw.rotation) || 0)
+            width: cleanW,
+            height: cleanH,
+            rotation: normalizeRotation(Number(raw.rotation) || 0),
+            cutout: normalizeCutout(raw.cutout, cleanW, cleanH),
+            groupId
         }, i));
     }
     return result;
+}
+
+function normalizeSettings(settingsRaw) {
+    const raw = settingsRaw && typeof settingsRaw === 'object' ? settingsRaw : {};
+    const gridSnap = Number(raw.gridSnapCm);
+    const bgOpacity = Number(raw.backgroundOpacity);
+
+    return {
+        snapEnabled: typeof raw.snapEnabled === 'boolean' ? raw.snapEnabled : DEFAULT_SETTINGS.snapEnabled,
+        gridSnapCm: Number.isFinite(gridSnap) ? clamp(Math.round(gridSnap), 1, 50) : DEFAULT_SETTINGS.gridSnapCm,
+        showWallDistances: typeof raw.showWallDistances === 'boolean'
+            ? raw.showWallDistances
+            : DEFAULT_SETTINGS.showWallDistances,
+        referenceVisible: typeof raw.referenceVisible === 'boolean'
+            ? raw.referenceVisible
+            : DEFAULT_SETTINGS.referenceVisible,
+        backgroundOpacity: Number.isFinite(bgOpacity)
+            ? Math.round(clamp(bgOpacity, 0.05, 1) * 100) / 100
+            : DEFAULT_SETTINGS.backgroundOpacity,
+        backgroundFit: raw.backgroundFit === 'stretch' ? 'stretch' : 'contain'
+    };
+}
+
+function validateRoomEntry(raw, index) {
+    if (!raw || typeof raw !== 'object') return null;
+    const roomRaw = raw.room && typeof raw.room === 'object' ? raw.room : DEFAULT_ROOM;
+    const roomW = Number(roomRaw.width);
+    const roomH = Number(roomRaw.height);
+    if (!Number.isFinite(roomW) || !Number.isFinite(roomH) ||
+        roomW < ROOM_LIMITS.min || roomW > ROOM_LIMITS.max ||
+        roomH < ROOM_LIMITS.min || roomH > ROOM_LIMITS.max) {
+        return null;
+    }
+
+    const groups = Array.isArray(raw.groups)
+        ? raw.groups.filter(g => g && typeof g === 'object').map((g, i) => createGroupItem(g, i + 1))
+        : [];
+    const validGroupIds = new Set(groups.map(g => g.id));
+    const furniture = normalizeStoredFurnitureList(raw.furniture, validGroupIds);
+    const referenceFurniture = normalizeStoredFurnitureList(raw.referenceFurniture, null);
+
+    const backgroundImageDataUrl =
+        typeof raw.backgroundImageDataUrl === 'string' && raw.backgroundImageDataUrl.startsWith('data:image/')
+            ? raw.backgroundImageDataUrl
+            : null;
+
+    return createRoomEntry({
+        id: raw.id,
+        name: raw.name || (index === 0 ? DEFAULT_ROOM_NAME : `חדר ${index + 1}`),
+        room: { width: round1(roomW), height: round1(roomH) },
+        houseX: Number.isFinite(Number(raw.houseX)) ? round1(Number(raw.houseX)) : 0,
+        houseY: Number.isFinite(Number(raw.houseY)) ? round1(Number(raw.houseY)) : 0,
+        furniture,
+        groups,
+        referenceFurniture,
+        backgroundImageDataUrl
+    }, index + 1);
 }
 
 export function validateProjectPayload(data) {
@@ -36,68 +104,79 @@ export function validateProjectPayload(data) {
         return { ok: false, error: 'מבנה הקובץ אינו תקין' };
     }
 
+    // Legacy v1 array format
     if (Array.isArray(data)) {
         const furniture = normalizeStoredFurnitureList(data);
         if (furniture.length === 0 && data.length > 0) {
             return { ok: false, error: 'לא נמצאו רהיטים תקינים בקובץ' };
         }
+        const entry = createRoomEntry({
+            name: DEFAULT_ROOM_NAME,
+            room: { ...DEFAULT_ROOM },
+            furniture,
+            groups: [],
+            referenceFurniture: [],
+            backgroundImageDataUrl: null
+        }, 1);
         return {
             ok: true,
             data: {
                 version: SCHEMA_VERSION,
-                room: { ...DEFAULT_ROOM },
-                furniture,
-                referenceFurniture: [],
+                activeRoomId: entry.id,
+                rooms: [entry],
+                room: entry.room,
+                furniture: entry.furniture,
+                groups: entry.groups,
+                referenceFurniture: entry.referenceFurniture,
                 settings: { ...DEFAULT_SETTINGS },
                 backgroundImageDataUrl: null
             }
         };
     }
 
-    const roomRaw = data.room && typeof data.room === 'object' ? data.room : DEFAULT_ROOM;
-    const roomW = Number(roomRaw.width);
-    const roomH = Number(roomRaw.height);
-    if (!Number.isFinite(roomW) || !Number.isFinite(roomH) ||
-        roomW < ROOM_LIMITS.min || roomW > ROOM_LIMITS.max ||
-        roomH < ROOM_LIMITS.min || roomH > ROOM_LIMITS.max) {
-        return { ok: false, error: 'מידות החדר בקובץ אינן תקינות' };
+    const settings = normalizeSettings(data.settings);
+
+    // Schema v3 multi-room format
+    if (Array.isArray(data.rooms)) {
+        const rooms = data.rooms.map((r, i) => validateRoomEntry(r, i)).filter(Boolean);
+        if (rooms.length === 0) {
+            return { ok: false, error: 'לא נמצאו חדרים תקינים בקובץ' };
+        }
+        const active = (data.activeRoomId && rooms.find(r => r.id === data.activeRoomId)) || rooms[0];
+        return {
+            ok: true,
+            data: {
+                version: SCHEMA_VERSION,
+                activeRoomId: active.id,
+                rooms,
+                room: active.room,
+                furniture: active.furniture,
+                groups: active.groups,
+                referenceFurniture: active.referenceFurniture,
+                settings,
+                backgroundImageDataUrl: active.backgroundImageDataUrl
+            }
+        };
     }
 
-    const furniture = normalizeStoredFurnitureList(data.furniture);
-    const referenceFurniture = normalizeStoredFurnitureList(data.referenceFurniture);
-    const settingsRaw = data.settings && typeof data.settings === 'object' ? data.settings : {};
-    const gridSnap = Number(settingsRaw.gridSnapCm);
-    const bgOpacity = Number(settingsRaw.backgroundOpacity);
-
-    const settings = {
-        snapEnabled: typeof settingsRaw.snapEnabled === 'boolean' ? settingsRaw.snapEnabled : DEFAULT_SETTINGS.snapEnabled,
-        gridSnapCm: Number.isFinite(gridSnap) ? clamp(Math.round(gridSnap), 1, 50) : DEFAULT_SETTINGS.gridSnapCm,
-        showWallDistances: typeof settingsRaw.showWallDistances === 'boolean'
-            ? settingsRaw.showWallDistances
-            : DEFAULT_SETTINGS.showWallDistances,
-        referenceVisible: typeof settingsRaw.referenceVisible === 'boolean'
-            ? settingsRaw.referenceVisible
-            : DEFAULT_SETTINGS.referenceVisible,
-        backgroundOpacity: Number.isFinite(bgOpacity)
-            ? Math.round(clamp(bgOpacity, 0.05, 1) * 100) / 100
-            : DEFAULT_SETTINGS.backgroundOpacity,
-        backgroundFit: settingsRaw.backgroundFit === 'stretch' ? 'stretch' : 'contain'
-    };
-
-    const backgroundImageDataUrl =
-        typeof data.backgroundImageDataUrl === 'string' && data.backgroundImageDataUrl.startsWith('data:image/')
-            ? data.backgroundImageDataUrl
-            : null;
+    // Schema v2 single-room format
+    const entry = validateRoomEntry(data, 0);
+    if (!entry) {
+        return { ok: false, error: 'מידות החדר בקובץ אינן תקינות' };
+    }
 
     return {
         ok: true,
         data: {
             version: SCHEMA_VERSION,
-            room: { width: round1(roomW), height: round1(roomH) },
-            furniture,
-            referenceFurniture,
+            activeRoomId: entry.id,
+            rooms: [entry],
+            room: entry.room,
+            furniture: entry.furniture,
+            groups: entry.groups,
+            referenceFurniture: entry.referenceFurniture,
             settings,
-            backgroundImageDataUrl
+            backgroundImageDataUrl: entry.backgroundImageDataUrl
         }
     };
 }
@@ -113,7 +192,13 @@ export function saveToLocalStorage(serializedState) {
     } catch (err) {
         if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
             try {
-                const compact = { ...serializedState, backgroundImageDataUrl: null };
+                const compact = {
+                    ...serializedState,
+                    backgroundImageDataUrl: null,
+                    rooms: Array.isArray(serializedState.rooms)
+                        ? serializedState.rooms.map(r => ({ ...r, backgroundImageDataUrl: null }))
+                        : undefined
+                };
                 globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
                 return {
                     ok: true,
@@ -131,7 +216,8 @@ export function loadFromLocalStorage() {
     if (typeof globalThis.localStorage === 'undefined') return null;
 
     try {
-        const raw = globalThis.localStorage.getItem(STORAGE_KEY);
+        const raw = globalThis.localStorage.getItem(STORAGE_KEY) ||
+            globalThis.localStorage.getItem(LEGACY_STORAGE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         const validated = validateProjectPayload(parsed);

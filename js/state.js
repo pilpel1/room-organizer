@@ -2,6 +2,7 @@ import {
     COLOR_PALETTE,
     DEFAULT_FURNITURE_NAME,
     DEFAULT_ROOM,
+    DEFAULT_ROOM_NAME,
     DEFAULT_SETTINGS,
     FURNITURE_LIMITS,
     MAX_HISTORY,
@@ -10,23 +11,27 @@ import {
 } from './constants.js';
 import {
     clampFurnitureToRoom,
+    clampGroupDelta,
+    findNextRoomPosition,
     fitsInRoom,
     getEffectiveSize,
     ltrIsolate,
+    normalizeCutout,
     normalizeRotation,
     rotateFurnitureInRoom,
+    rotateGroupInRoom,
     round1
 } from './geometry.js';
 
 let idCounter = 0;
 const NUDGE_COALESCE_MS = 500;
 
-function generateId() {
+function generateId(prefix = 'item') {
     if (typeof globalThis.crypto?.randomUUID === 'function') {
         return globalThis.crypto.randomUUID().slice(0, 12);
     }
     idCounter += 1;
-    return `item-${Date.now().toString(36)}-${idCounter}`;
+    return `${prefix}-${Date.now().toString(36)}-${idCounter}`;
 }
 
 export function isValidHexColor(color) {
@@ -39,9 +44,11 @@ export function createFurnitureItem(props = {}, colorIndex = 0) {
     const rotation = normalizeRotation(Number(props.rotation) || 0);
     const fallbackColor = COLOR_PALETTE[Math.abs(colorIndex) % COLOR_PALETTE.length];
     const color = isValidHexColor(props.color) ? props.color.trim().toUpperCase() : fallbackColor;
+    const cutout = normalizeCutout(props.cutout, width, height);
+    const groupId = typeof props.groupId === 'string' && props.groupId.trim() ? props.groupId.trim() : null;
 
     return {
-        id: typeof props.id === 'string' && props.id.trim() ? props.id.trim() : generateId(),
+        id: typeof props.id === 'string' && props.id.trim() ? props.id.trim() : generateId('item'),
         name: (typeof props.name === 'string' ? props.name.trim() : '') || DEFAULT_FURNITURE_NAME,
         width,
         height,
@@ -51,23 +58,116 @@ export function createFurnitureItem(props = {}, colorIndex = 0) {
         isFixed: Boolean(props.isFixed),
         color,
         category: typeof props.category === 'string' ? props.category : '',
-        shape: typeof props.shape === 'string' ? props.shape : ''
+        shape: typeof props.shape === 'string' ? props.shape : '',
+        cutout,
+        groupId
+    };
+}
+
+export function createGroupItem(props = {}, index = 1) {
+    const name = (typeof props.name === 'string' ? props.name.trim() : '') || `קבוצה ${index}`;
+    return {
+        id: typeof props.id === 'string' && props.id.trim() ? props.id.trim() : generateId('grp'),
+        name,
+        isLocked: Boolean(props.isLocked),
+        collapsed: Boolean(props.collapsed)
+    };
+}
+
+export function createRoomEntry(props = {}, index = 1) {
+    const rawW = Number(props.room?.width ?? props.width);
+    const rawH = Number(props.room?.height ?? props.height);
+    const validRoom = Number.isFinite(rawW) && rawW >= ROOM_LIMITS.min && rawW <= ROOM_LIMITS.max &&
+        Number.isFinite(rawH) && rawH >= ROOM_LIMITS.min && rawH <= ROOM_LIMITS.max;
+    const room = validRoom ? { width: round1(rawW), height: round1(rawH) } : { ...DEFAULT_ROOM };
+    const name = (typeof props.name === 'string' ? props.name.trim() : '') ||
+        (index === 1 ? DEFAULT_ROOM_NAME : `חדר ${index}`);
+    const houseX = round1(Number.isFinite(Number(props.houseX)) ? Number(props.houseX) : 0);
+    const houseY = round1(Number.isFinite(Number(props.houseY)) ? Number(props.houseY) : 0);
+
+    const groups = Array.isArray(props.groups)
+        ? props.groups.map((g, i) => createGroupItem(g, i + 1))
+        : [];
+    const validGroupIds = new Set(groups.map(g => g.id));
+
+    const furniture = Array.isArray(props.furniture)
+        ? props.furniture.map((f, i) => {
+            const item = createFurnitureItem(f, i);
+            const pos = clampFurnitureToRoom(item, room);
+            const groupId = item.groupId && validGroupIds.has(item.groupId) ? item.groupId : null;
+            return { ...item, ...pos, groupId };
+        })
+        : [];
+
+    const referenceFurniture = Array.isArray(props.referenceFurniture)
+        ? props.referenceFurniture.map((f, i) => createFurnitureItem(f, i))
+        : [];
+
+    const backgroundImageDataUrl =
+        typeof props.backgroundImageDataUrl === 'string' && props.backgroundImageDataUrl.startsWith('data:image/')
+            ? props.backgroundImageDataUrl
+            : null;
+
+    return {
+        id: typeof props.id === 'string' && props.id.trim() ? props.id.trim() : generateId('room'),
+        name,
+        room,
+        houseX,
+        houseY,
+        furniture,
+        groups,
+        referenceFurniture,
+        backgroundImage: props.backgroundImage || null,
+        backgroundImageDataUrl
     };
 }
 
 function cloneItem(item) {
-    return { ...item };
+    return {
+        ...item,
+        cutout: item.cutout ? { ...item.cutout } : null
+    };
+}
+
+function cloneGroup(group) {
+    return { ...group };
+}
+
+function cloneRoom(entry) {
+    return {
+        id: entry.id,
+        name: entry.name,
+        room: { width: entry.room.width, height: entry.room.height },
+        houseX: entry.houseX,
+        houseY: entry.houseY,
+        furniture: entry.furniture.map(cloneItem),
+        groups: entry.groups.map(cloneGroup),
+        referenceFurniture: entry.referenceFurniture.map(cloneItem),
+        backgroundImage: entry.backgroundImage || null,
+        backgroundImageDataUrl: entry.backgroundImageDataUrl || null
+    };
 }
 
 function cloneSnapshot(state, label = '') {
+    const rooms = state.rooms.map(cloneRoom);
+    const activeRoom = rooms.find(r => r.id === state.activeRoomId) || rooms[0];
     return {
         label,
-        room: { width: state.room.width, height: state.room.height },
-        furniture: state.furniture.map(cloneItem),
-        referenceFurniture: state.referenceFurniture.map(cloneItem),
-        backgroundImage: state.backgroundImage || null,
-        backgroundImageDataUrl: state.backgroundImageDataUrl || null
+        activeRoomId: activeRoom.id,
+        rooms,
+        room: activeRoom.room,
+        furniture: activeRoom.furniture,
+        groups: activeRoom.groups,
+        referenceFurniture: activeRoom.referenceFurniture,
+        backgroundImage: activeRoom.backgroundImage,
+        backgroundImageDataUrl: activeRoom.backgroundImageDataUrl
     };
+}
+
+function cutoutsEqual(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.corner === b.corner && a.width === b.width && a.height === b.height;
 }
 
 function validateDimension(value, limits, label) {
@@ -91,18 +191,69 @@ export class RoomStore {
         this.undoStack = [];
         this.redoStack = [];
         this._colorSeed = 0;
-        this._lastNudgeId = null;
+        this._lastNudgeKey = null;
         this._lastNudgeAt = 0;
 
-        this.state = {
-            room: { ...DEFAULT_ROOM },
-            furniture: [],
-            referenceFurniture: [],
-            backgroundImage: null,
-            backgroundImageDataUrl: null,
-            selectedId: null,
+        const defaultRoom = createRoomEntry({ name: DEFAULT_ROOM_NAME, room: { ...DEFAULT_ROOM } }, 1);
+        const state = {
+            rooms: [defaultRoom],
+            activeRoomId: defaultRoom.id,
+            selectedIds: [],
+            selectedGroupId: null,
             settings: { ...DEFAULT_SETTINGS }
         };
+
+        const getActive = () => state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
+
+        Object.defineProperties(state, {
+            room: {
+                enumerable: true,
+                configurable: true,
+                get: () => getActive().room,
+                set: (v) => { getActive().room = v; }
+            },
+            furniture: {
+                enumerable: true,
+                configurable: true,
+                get: () => getActive().furniture,
+                set: (v) => { getActive().furniture = v; }
+            },
+            groups: {
+                enumerable: true,
+                configurable: true,
+                get: () => getActive().groups,
+                set: (v) => { getActive().groups = v; }
+            },
+            referenceFurniture: {
+                enumerable: true,
+                configurable: true,
+                get: () => getActive().referenceFurniture,
+                set: (v) => { getActive().referenceFurniture = v; }
+            },
+            backgroundImage: {
+                enumerable: true,
+                configurable: true,
+                get: () => getActive().backgroundImage,
+                set: (v) => { getActive().backgroundImage = v; }
+            },
+            backgroundImageDataUrl: {
+                enumerable: true,
+                configurable: true,
+                get: () => getActive().backgroundImageDataUrl,
+                set: (v) => { getActive().backgroundImageDataUrl = v; }
+            },
+            selectedId: {
+                enumerable: true,
+                configurable: true,
+                get: () => (state.selectedGroupId ? null : (state.selectedIds.length === 1 ? state.selectedIds[0] : null)),
+                set: (v) => {
+                    state.selectedGroupId = null;
+                    state.selectedIds = v ? [v] : [];
+                }
+            }
+        });
+
+        this.state = state;
 
         if (initialData) {
             this._applyInitialData(initialData);
@@ -110,31 +261,32 @@ export class RoomStore {
     }
 
     _applyInitialData(data) {
-        if (data.room) {
-            const w = Number(data.room.width);
-            const h = Number(data.room.height);
-            if (Number.isFinite(w) && w >= ROOM_LIMITS.min && w <= ROOM_LIMITS.max &&
-                Number.isFinite(h) && h >= ROOM_LIMITS.min && h <= ROOM_LIMITS.max) {
-                this.state.room = { width: round1(w), height: round1(h) };
-            }
+        if (Array.isArray(data.rooms) && data.rooms.length > 0) {
+            this.state.rooms = data.rooms.map((r, i) => createRoomEntry(r, i + 1));
+            const foundActive = data.activeRoomId && this.state.rooms.some(r => r.id === data.activeRoomId);
+            this.state.activeRoomId = foundActive ? data.activeRoomId : this.state.rooms[0].id;
+            const active = this.getActiveRoom();
+            this._colorSeed = active.furniture.length;
+        } else {
+            const roomEntry = createRoomEntry({
+                id: data.id,
+                name: data.name || DEFAULT_ROOM_NAME,
+                room: data.room,
+                furniture: data.furniture,
+                groups: data.groups,
+                referenceFurniture: data.referenceFurniture,
+                backgroundImageDataUrl: data.backgroundImageDataUrl
+            }, 1);
+            this.state.rooms = [roomEntry];
+            this.state.activeRoomId = roomEntry.id;
+            this._colorSeed = roomEntry.furniture.length;
         }
-        if (Array.isArray(data.furniture)) {
-            this.state.furniture = data.furniture.map((f, i) => {
-                const item = createFurnitureItem(f, i);
-                const pos = clampFurnitureToRoom(item, this.state.room);
-                return { ...item, ...pos };
-            });
-            this._colorSeed = this.state.furniture.length;
-        }
-        if (Array.isArray(data.referenceFurniture)) {
-            this.state.referenceFurniture = data.referenceFurniture.map((f, i) => createFurnitureItem(f, i));
-        }
+
         if (data.settings && typeof data.settings === 'object') {
             this.state.settings = { ...DEFAULT_SETTINGS, ...data.settings };
         }
-        if (typeof data.backgroundImageDataUrl === 'string' && data.backgroundImageDataUrl.startsWith('data:image/')) {
-            this.state.backgroundImageDataUrl = data.backgroundImageDataUrl;
-        }
+        this.state.selectedIds = [];
+        this.state.selectedGroupId = null;
     }
 
     subscribe(listener) {
@@ -149,9 +301,68 @@ export class RoomStore {
     }
 
     _breakNudgeCoalesce() {
-        this._lastNudgeId = null;
+        this._lastNudgeKey = null;
         this._lastNudgeAt = 0;
     }
+
+    _sanitizeSelection() {
+        const ids = new Set(this.state.furniture.map(f => f.id));
+        this.state.selectedIds = this.state.selectedIds.filter(id => ids.has(id));
+        if (this.state.selectedGroupId) {
+            const grp = this.getGroupById(this.state.selectedGroupId);
+            if (!grp) {
+                this.state.selectedGroupId = null;
+            } else {
+                const memberIds = this.getGroupMembers(grp.id).map(m => m.id);
+                if (memberIds.length === 0) {
+                    this.state.selectedGroupId = null;
+                    this.state.selectedIds = [];
+                } else {
+                    this.state.selectedIds = memberIds;
+                }
+            }
+        }
+    }
+
+    _pruneEmptyGroups() {
+        const usedGroupIds = new Set(this.state.furniture.map(f => f.groupId).filter(Boolean));
+        this.state.groups = this.state.groups.filter(g => usedGroupIds.has(g.id));
+        if (this.state.selectedGroupId && !usedGroupIds.has(this.state.selectedGroupId)) {
+            this.state.selectedGroupId = null;
+        }
+    }
+
+    _makeGroupContiguous(groupId, targetTopIdx = null) {
+        const members = this.state.furniture.filter(f => f.groupId === groupId);
+        if (members.length <= 1) return;
+
+        let insertAt = targetTopIdx;
+        if (insertAt === null) {
+            let maxIdx = -1;
+            this.state.furniture.forEach((f, i) => {
+                if (f.groupId === groupId && i > maxIdx) maxIdx = i;
+            });
+            insertAt = maxIdx;
+        }
+
+        const removedBefore = this.state.furniture.slice(0, insertAt + 1).filter(f => f.groupId === groupId).length;
+        const others = this.state.furniture.filter(f => f.groupId !== groupId);
+        const clampedPos = Math.max(0, Math.min(others.length, insertAt + 1 - removedBefore));
+        others.splice(clampedPos, 0, ...members);
+        this.state.furniture = others;
+    }
+
+    _syncGroupLockFromMembers(groupId) {
+        if (!groupId) return;
+        const gIdx = this.state.groups.findIndex(g => g.id === groupId);
+        if (gIdx === -1) return;
+        const members = this.getGroupMembers(groupId);
+        if (members.length === 0) return;
+        const allLocked = members.every(m => m.isFixed);
+        this.state.groups[gIdx] = { ...this.state.groups[gIdx], isLocked: allLocked };
+    }
+
+    // --- History ---
 
     captureSnapshot(label = '') {
         return cloneSnapshot(this.state, label);
@@ -161,11 +372,10 @@ export class RoomStore {
         this._breakNudgeCoalesce();
         const entry = snapshot ? {
             label: label || snapshot.label || '',
-            room: { ...snapshot.room },
-            furniture: snapshot.furniture.map(cloneItem),
-            referenceFurniture: snapshot.referenceFurniture.map(cloneItem),
-            backgroundImage: snapshot.backgroundImage || null,
-            backgroundImageDataUrl: snapshot.backgroundImageDataUrl || null
+            activeRoomId: snapshot.activeRoomId || this.state.activeRoomId,
+            rooms: Array.isArray(snapshot.rooms)
+                ? snapshot.rooms.map(cloneRoom)
+                : this.state.rooms.map(cloneRoom)
         } : this.captureSnapshot(label);
 
         this.undoStack.push(entry);
@@ -192,15 +402,19 @@ export class RoomStore {
     }
 
     _restoreSnapshot(snapshot) {
-        this.state.room = { ...snapshot.room };
-        this.state.furniture = snapshot.furniture.map(cloneItem);
-        this.state.referenceFurniture = snapshot.referenceFurniture.map(cloneItem);
-        this.state.backgroundImage = snapshot.backgroundImage || null;
-        this.state.backgroundImageDataUrl = snapshot.backgroundImageDataUrl || null;
-
-        if (this.state.selectedId && !this.state.furniture.some(f => f.id === this.state.selectedId)) {
-            this.state.selectedId = null;
+        if (Array.isArray(snapshot.rooms) && snapshot.rooms.length > 0) {
+            this.state.rooms = snapshot.rooms.map(cloneRoom);
+            const activeExists = snapshot.activeRoomId && this.state.rooms.some(r => r.id === snapshot.activeRoomId);
+            this.state.activeRoomId = activeExists ? snapshot.activeRoomId : this.state.rooms[0].id;
+        } else if (snapshot.room) {
+            this.state.room = { ...snapshot.room };
+            this.state.furniture = snapshot.furniture.map(cloneItem);
+            this.state.groups = (snapshot.groups || []).map(cloneGroup);
+            this.state.referenceFurniture = snapshot.referenceFurniture.map(cloneItem);
+            this.state.backgroundImage = snapshot.backgroundImage || null;
+            this.state.backgroundImageDataUrl = snapshot.backgroundImageDataUrl || null;
         }
+        this._sanitizeSelection();
     }
 
     undo() {
@@ -223,21 +437,251 @@ export class RoomStore {
         return { ok: true, label: next.label };
     }
 
+    // --- Room Management ---
+
+    getActiveRoom() {
+        return this.state.rooms.find(r => r.id === this.state.activeRoomId) || this.state.rooms[0];
+    }
+
+    getRoomById(id) {
+        return this.state.rooms.find(r => r.id === id) || null;
+    }
+
+    setActiveRoom(id) {
+        const target = this.getRoomById(id);
+        if (!target) return { ok: false };
+        if (this.state.activeRoomId === target.id) return { ok: true, room: target };
+        this._breakNudgeCoalesce();
+        this.state.activeRoomId = target.id;
+        this.state.selectedIds = [];
+        this.state.selectedGroupId = null;
+        this._colorSeed = target.furniture.length;
+        this._emit('room-switch');
+        return { ok: true, room: target };
+    }
+
+    addRoom({ name, width = DEFAULT_ROOM.width, height = DEFAULT_ROOM.height, houseX, houseY, switchTo = true } = {}) {
+        const wCheck = validateDimension(width, ROOM_LIMITS, 'רוחב החדר');
+        if (!wCheck.ok) return wCheck;
+        const hCheck = validateDimension(height, ROOM_LIMITS, 'אורך החדר');
+        if (!hCheck.ok) return hCheck;
+
+        const nextPos = (Number.isFinite(Number(houseX)) && Number.isFinite(Number(houseY)))
+            ? { x: round1(Number(houseX)), y: round1(Number(houseY)) }
+            : findNextRoomPosition({ width: wCheck.value, height: hCheck.value }, this.state.rooms);
+
+        const roomName = (typeof name === 'string' ? name.trim() : '') || `חדר ${this.state.rooms.length + 1}`;
+        const entry = createRoomEntry({
+            name: roomName,
+            room: { width: wCheck.value, height: hCheck.value },
+            houseX: nextPos.x,
+            houseY: nextPos.y
+        }, this.state.rooms.length + 1);
+
+        this.pushHistory(null, `הוספת חדר "${entry.name}"`);
+        this.state.rooms.push(entry);
+        if (switchTo) {
+            this.state.activeRoomId = entry.id;
+            this.state.selectedIds = [];
+            this.state.selectedGroupId = null;
+            this._colorSeed = 0;
+        }
+        this._emit('room-add');
+        return { ok: true, room: entry };
+    }
+
+    renameRoom(id, name) {
+        const idx = this.state.rooms.findIndex(r => r.id === id);
+        if (idx === -1) return { ok: false, error: 'החדר לא נמצא' };
+        const clean = String(name || '').trim();
+        if (!clean) return { ok: false, error: 'שם החדר לא יכול להיות ריק' };
+        if (this.state.rooms[idx].name === clean) return { ok: true, room: this.state.rooms[idx] };
+
+        this.pushHistory(null, `שינוי שם חדר "${this.state.rooms[idx].name}"`);
+        this.state.rooms[idx] = { ...this.state.rooms[idx], name: clean };
+        this._emit('room-meta');
+        return { ok: true, room: this.state.rooms[idx] };
+    }
+
+    duplicateRoom(id) {
+        const source = this.getRoomById(id);
+        if (!source) return { ok: false, error: 'החדר לא נמצא' };
+
+        const pos = findNextRoomPosition(source.room, this.state.rooms);
+        const groupIdMap = new Map();
+        const groups = source.groups.map((g) => {
+            const nextId = generateId('grp');
+            groupIdMap.set(g.id, nextId);
+            return { ...cloneGroup(g), id: nextId };
+        });
+        const furniture = source.furniture.map((f) => ({
+            ...cloneItem(f),
+            id: generateId('item'),
+            groupId: f.groupId && groupIdMap.has(f.groupId) ? groupIdMap.get(f.groupId) : null
+        }));
+        const referenceFurniture = source.referenceFurniture.map((f) => ({
+            ...cloneItem(f),
+            id: `${generateId('ref')}_ref`
+        }));
+
+        const copy = createRoomEntry({
+            name: `${source.name} (עותק)`,
+            room: { ...source.room },
+            houseX: pos.x,
+            houseY: pos.y,
+            groups,
+            furniture,
+            referenceFurniture,
+            backgroundImage: source.backgroundImage,
+            backgroundImageDataUrl: source.backgroundImageDataUrl
+        }, this.state.rooms.length + 1);
+
+        this.pushHistory(null, `שכפול חדר "${source.name}"`);
+        this.state.rooms.push(copy);
+        this.state.activeRoomId = copy.id;
+        this.state.selectedIds = [];
+        this.state.selectedGroupId = null;
+        this._emit('room-add');
+        return { ok: true, room: copy };
+    }
+
+    deleteRoom(id) {
+        if (this.state.rooms.length <= 1) {
+            return { ok: false, error: 'לא ניתן למחוק את החדר היחיד בפרויקט' };
+        }
+        const idx = this.state.rooms.findIndex(r => r.id === id);
+        if (idx === -1) return { ok: false, error: 'החדר לא נמצא' };
+
+        const target = this.state.rooms[idx];
+        this.pushHistory(null, `מחיקת חדר "${target.name}"`);
+        this.state.rooms.splice(idx, 1);
+        if (this.state.activeRoomId === id) {
+            const nextIdx = Math.max(0, Math.min(idx, this.state.rooms.length - 1));
+            this.state.activeRoomId = this.state.rooms[nextIdx].id;
+            this.state.selectedIds = [];
+            this.state.selectedGroupId = null;
+        }
+        this._emit('room-delete');
+        return { ok: true, room: target };
+    }
+
+    moveRoomTransient(id, houseX, houseY) {
+        const idx = this.state.rooms.findIndex(r => r.id === id);
+        if (idx === -1) return;
+        this.state.rooms[idx] = {
+            ...this.state.rooms[idx],
+            houseX: round1(houseX),
+            houseY: round1(houseY)
+        };
+        this._emit('house-drag');
+    }
+
+    commitRoomMove(id, beforeSnapshot) {
+        if (!beforeSnapshot || !Array.isArray(beforeSnapshot.rooms)) return { ok: false };
+        const before = beforeSnapshot.rooms.find(r => r.id === id);
+        const after = this.getRoomById(id);
+        if (!before || !after) return { ok: false };
+        const changed = before.houseX !== after.houseX || before.houseY !== after.houseY;
+        if (changed) {
+            this.pushHistory(beforeSnapshot, `הזזת חדר "${after.name}"`);
+            this._emit('commit');
+            return { ok: true, moved: true };
+        }
+        return { ok: true, moved: false };
+    }
+
+    // --- Selection & Groups Lookup ---
+
     getSelected() {
-        if (!this.state.selectedId) return null;
-        return this.state.furniture.find(f => f.id === this.state.selectedId) || null;
+        if (this.state.selectedGroupId || this.state.selectedIds.length !== 1) return null;
+        return this.getById(this.state.selectedIds[0]);
+    }
+
+    getSelectedItems() {
+        if (this.state.selectedIds.length === 0) return [];
+        const idSet = new Set(this.state.selectedIds);
+        return this.state.furniture.filter(f => idSet.has(f.id));
+    }
+
+    getSelectedGroup() {
+        if (!this.state.selectedGroupId) return null;
+        return this.getGroupById(this.state.selectedGroupId);
     }
 
     getById(id) {
         return this.state.furniture.find(f => f.id === id) || null;
     }
 
+    getGroupById(groupId) {
+        return this.state.groups.find(g => g.id === groupId) || null;
+    }
+
+    getGroupMembers(groupId) {
+        if (!groupId) return [];
+        return this.state.furniture.filter(f => f.groupId === groupId);
+    }
+
+    isItemEffectivelyLocked(item) {
+        if (!item) return false;
+        if (item.isFixed) return true;
+        if (item.groupId) {
+            const grp = this.getGroupById(item.groupId);
+            if (grp?.isLocked) return true;
+        }
+        return false;
+    }
+
     select(id) {
-        const nextId = id && this.state.furniture.some(f => f.id === id) ? id : null;
-        if (this.state.selectedId === nextId) return;
-        this.state.selectedId = nextId;
+        const nextIds = id && this.state.furniture.some(f => f.id === id) ? [id] : [];
+        const same = this.state.selectedGroupId === null &&
+            this.state.selectedIds.length === nextIds.length &&
+            this.state.selectedIds.every((val, idx) => val === nextIds[idx]);
+        if (same) return;
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = nextIds;
         this._emit('select');
     }
+
+    selectMultiple(ids) {
+        const validSet = new Set(this.state.furniture.map(f => f.id));
+        const unique = [];
+        for (const id of ids || []) {
+            if (validSet.has(id) && !unique.includes(id)) unique.push(id);
+        }
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = unique;
+        this._emit('select');
+    }
+
+    toggleSelectItem(id) {
+        if (!this.state.furniture.some(f => f.id === id)) return;
+        const curr = new Set(this.state.selectedIds);
+        if (curr.has(id)) curr.delete(id);
+        else curr.add(id);
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = Array.from(curr);
+        this._emit('select');
+    }
+
+    selectGroup(groupId) {
+        const grp = this.getGroupById(groupId);
+        if (!grp) return;
+        const memberIds = this.getGroupMembers(groupId).map(m => m.id);
+        if (memberIds.length === 0) return;
+        this.state.selectedGroupId = groupId;
+        this.state.selectedIds = memberIds;
+        this._emit('select');
+    }
+
+    selectAll() {
+        const allIds = this.state.furniture.map(f => f.id);
+        if (allIds.length === 0) return;
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = allIds;
+        this._emit('select');
+    }
+
+    // --- Settings & Room Dimensions ---
 
     updateSettings(partial) {
         this.state.settings = { ...this.state.settings, ...partial };
@@ -280,6 +724,8 @@ export class RoomStore {
         return { ok: true, room: { ...nextRoom } };
     }
 
+    // --- Furniture CRUD ---
+
     addFurniture(props) {
         const wCheck = validateDimension(props.width, FURNITURE_LIMITS, 'רוחב הרהיט');
         if (!wCheck.ok) return wCheck;
@@ -309,7 +755,8 @@ export class RoomStore {
 
         this.pushHistory(null, `הוספת "${item.name}"`);
         this.state.furniture.push(item);
-        this.state.selectedId = item.id;
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = [item.id];
         this._emit('add');
         return { ok: true, item };
     }
@@ -349,7 +796,8 @@ export class RoomStore {
         this.pushHistory(null, 'ייבוא רהיטים');
         this._colorSeed += prepared.length;
         this.state.furniture.push(...prepared);
-        this.state.selectedId = prepared[prepared.length - 1].id;
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = [prepared[prepared.length - 1].id];
         this._emit('bulk-add');
         return { ok: true, count: prepared.length, items: prepared };
     }
@@ -379,6 +827,9 @@ export class RoomStore {
             };
         }
 
+        const nextCutoutRaw = updates.cutout !== undefined ? updates.cutout : current.cutout;
+        const nextCutout = normalizeCutout(nextCutoutRaw, wCheck.value, hCheck.value);
+
         const nextItem = {
             ...current,
             name: updates.name !== undefined ? (String(updates.name).trim() || DEFAULT_FURNITURE_NAME) : current.name,
@@ -390,7 +841,8 @@ export class RoomStore {
             isFixed: updates.isFixed !== undefined ? Boolean(updates.isFixed) : current.isFixed,
             color: updates.color && isValidHexColor(updates.color) ? updates.color.trim().toUpperCase() : current.color,
             category: updates.category !== undefined ? updates.category : current.category,
-            shape: updates.shape !== undefined ? updates.shape : current.shape
+            shape: updates.shape !== undefined ? updates.shape : current.shape,
+            cutout: nextCutout
         };
 
         const clamped = clampFurnitureToRoom(nextItem, this.state.room);
@@ -399,6 +851,9 @@ export class RoomStore {
 
         this.pushHistory(null, `עריכת "${current.name}"`);
         this.state.furniture[index] = nextItem;
+        if (nextItem.groupId && updates.isFixed !== undefined) {
+            this._syncGroupLockFromMembers(nextItem.groupId);
+        }
         this._emit('update');
         return { ok: true, item: nextItem };
     }
@@ -410,11 +865,24 @@ export class RoomStore {
         const target = this.state.furniture[index];
         this.pushHistory(null, `מחיקת "${target.name}"`);
         const [removed] = this.state.furniture.splice(index, 1);
-        if (this.state.selectedId === id) {
-            this.state.selectedId = null;
-        }
+        this._pruneEmptyGroups();
+        this._sanitizeSelection();
         this._emit('delete');
         return { ok: true, item: removed };
+    }
+
+    deleteItems(ids) {
+        const idSet = new Set(ids || []);
+        const targets = this.state.furniture.filter(f => idSet.has(f.id));
+        if (targets.length === 0) return { ok: false };
+        if (targets.length === 1) return this.deleteFurniture(targets[0].id);
+
+        this.pushHistory(null, `מחיקת ${targets.length} פריטים`);
+        this.state.furniture = this.state.furniture.filter(f => !idSet.has(f.id));
+        this._pruneEmptyGroups();
+        this._sanitizeSelection();
+        this._emit('delete');
+        return { ok: true, count: targets.length };
     }
 
     clearAllFurniture() {
@@ -422,7 +890,9 @@ export class RoomStore {
         this.pushHistory(null, 'ניקוי החדר');
         const count = this.state.furniture.length;
         this.state.furniture = [];
-        this.state.selectedId = null;
+        this.state.groups = [];
+        this.state.selectedIds = [];
+        this.state.selectedGroupId = null;
         this._emit('clear-all');
         return { ok: true, count };
     }
@@ -438,14 +908,17 @@ export class RoomStore {
             name: `${source.name} (עותק)`,
             x: source.x + 15,
             y: source.y + 15,
-            isFixed: false
+            isFixed: false,
+            groupId: null,
+            cutout: source.cutout ? { ...source.cutout } : null
         });
         const clamped = clampFurnitureToRoom(copy, this.state.room);
         copy.x = clamped.x;
         copy.y = clamped.y;
 
         this.state.furniture.push(copy);
-        this.state.selectedId = copy.id;
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = [copy.id];
         this._emit('duplicate');
         return { ok: true, item: copy };
     }
@@ -458,8 +931,31 @@ export class RoomStore {
         const nextFixed = !item.isFixed;
         this.pushHistory(null, nextFixed ? `נעילת "${item.name}"` : `ביטול נעילת "${item.name}"`);
         this.state.furniture[index] = { ...item, isFixed: nextFixed };
+        if (item.groupId) {
+            this._syncGroupLockFromMembers(item.groupId);
+        }
         this._emit('lock');
         return { ok: true, isFixed: nextFixed };
+    }
+
+    setMultipleLock(ids, locked) {
+        const idSet = new Set(ids || []);
+        const targets = this.state.furniture.filter(f => idSet.has(f.id));
+        if (targets.length === 0) return { ok: false };
+
+        const nextFixed = Boolean(locked);
+        this.pushHistory(null, nextFixed ? `נעילת ${targets.length} פריטים` : `ביטול נעילת ${targets.length} פריטים`);
+        const touchedGroups = new Set();
+        this.state.furniture = this.state.furniture.map((f) => {
+            if (!idSet.has(f.id)) return f;
+            if (f.groupId) touchedGroups.add(f.groupId);
+            return { ...f, isFixed: nextFixed };
+        });
+        for (const gid of touchedGroups) {
+            this._syncGroupLockFromMembers(gid);
+        }
+        this._emit('lock');
+        return { ok: true, isFixed: nextFixed, count: targets.length };
     }
 
     rotateFurniture(id, deltaDeg = 90) {
@@ -487,14 +983,41 @@ export class RoomStore {
         return { ok: true, item: this.state.furniture[index] };
     }
 
-    moveFurnitureTransient(id, x, y) {
+    // --- Transient Transforms & Commits ---
+
+    moveFurnitureTransient(id, x, y, { allowFixed = false } = {}) {
         const index = this.state.furniture.findIndex(f => f.id === id);
         if (index === -1) return;
         const current = this.state.furniture[index];
-        if (current.isFixed) return;
+        if (current.isFixed && !allowFixed) return;
 
         const clamped = clampFurnitureToRoom({ ...current, x, y }, this.state.room);
         this.state.furniture[index] = { ...current, x: clamped.x, y: clamped.y };
+        this._emit('drag');
+    }
+
+    moveItemsTransient(ids, dx, dy, startPosMap, { allowFixed = false } = {}) {
+        const idSet = new Set(ids || []);
+        const items = this.state.furniture.filter(f => idSet.has(f.id));
+        if (items.length === 0) return;
+        if (!allowFixed && items.some(it => this.isItemEffectivelyLocked(it))) return;
+
+        const baseItems = items.map((it) => {
+            const sp = startPosMap?.get(it.id);
+            return sp ? { ...it, x: sp.x, y: sp.y } : it;
+        });
+        const clamped = clampGroupDelta(baseItems, dx, dy, this.state.room);
+        const baseMap = new Map(baseItems.map(it => [it.id, it]));
+
+        this.state.furniture = this.state.furniture.map((f) => {
+            const base = baseMap.get(f.id);
+            if (!base) return f;
+            return {
+                ...f,
+                x: round1(base.x + clamped.dx),
+                y: round1(base.y + clamped.dy)
+            };
+        });
         this._emit('drag');
     }
 
@@ -508,8 +1031,27 @@ export class RoomStore {
         const nextH = round1(Math.max(FURNITURE_LIMITS.min, Math.min(FURNITURE_LIMITS.max, height)));
         if (!fitsInRoom(nextW, nextH, current.rotation, this.state.room)) return;
 
+        const nextCutout = normalizeCutout(current.cutout, nextW, nextH);
         const clamped = clampFurnitureToRoom({ ...current, x, y, width: nextW, height: nextH }, this.state.room);
-        this.state.furniture[index] = { ...current, x: clamped.x, y: clamped.y, width: nextW, height: nextH };
+        this.state.furniture[index] = {
+            ...current,
+            x: clamped.x,
+            y: clamped.y,
+            width: nextW,
+            height: nextH,
+            cutout: nextCutout
+        };
+        this._emit('resize');
+    }
+
+    resizeCutoutTransient(id, cutout) {
+        const index = this.state.furniture.findIndex(f => f.id === id);
+        if (index === -1) return;
+        const current = this.state.furniture[index];
+        if (current.isFixed) return;
+
+        const nextCutout = normalizeCutout(cutout, current.width, current.height);
+        this.state.furniture[index] = { ...current, cutout: nextCutout };
         this._emit('resize');
     }
 
@@ -526,7 +1068,9 @@ export class RoomStore {
         const changed = beforeItem.x !== afterItem.x ||
             beforeItem.y !== afterItem.y ||
             beforeItem.width !== afterItem.width ||
-            beforeItem.height !== afterItem.height;
+            beforeItem.height !== afterItem.height ||
+            beforeItem.rotation !== afterItem.rotation ||
+            !cutoutsEqual(beforeItem.cutout, afterItem.cutout);
 
         if (changed) {
             this.pushHistory(beforeSnapshot, label || `עדכון "${afterItem.name}"`);
@@ -536,34 +1080,331 @@ export class RoomStore {
         return { ok: true, moved: false, changed: false };
     }
 
+    commitItemsTransform(ids, beforeSnapshot, label = 'הזזת קבוצה') {
+        if (!beforeSnapshot) return { ok: false };
+        const idSet = new Set(ids || []);
+        const changed = this.state.furniture.some((afterItem) => {
+            if (!idSet.has(afterItem.id)) return false;
+            const beforeItem = beforeSnapshot.furniture.find(f => f.id === afterItem.id);
+            if (!beforeItem) return false;
+            return beforeItem.x !== afterItem.x ||
+                beforeItem.y !== afterItem.y ||
+                beforeItem.width !== afterItem.width ||
+                beforeItem.height !== afterItem.height ||
+                beforeItem.rotation !== afterItem.rotation ||
+                !cutoutsEqual(beforeItem.cutout, afterItem.cutout);
+        });
+
+        if (changed) {
+            this.pushHistory(beforeSnapshot, label);
+            this._emit('commit');
+            return { ok: true, moved: true, changed: true };
+        }
+        return { ok: true, moved: false, changed: false };
+    }
+
     nudgeFurniture(id, dx, dy) {
-        const index = this.state.furniture.findIndex(f => f.id === id);
-        if (index === -1) return { ok: false };
-        const current = this.state.furniture[index];
-        if (current.isFixed) {
-            return { ok: false, error: 'לא ניתן להזיז רהיט נעול' };
+        return this.nudgeItems([id], dx, dy);
+    }
+
+    nudgeItems(ids, dx, dy) {
+        const idSet = new Set(ids || []);
+        const targets = this.state.furniture.filter(f => idSet.has(f.id));
+        if (targets.length === 0) return { ok: false };
+        if (targets.some(it => this.isItemEffectivelyLocked(it))) {
+            return {
+                ok: false,
+                error: targets.length === 1 ? 'לא ניתן להזיז רהיט נעול' : 'לא ניתן להזיז — חלק מהפריטים נעולים'
+            };
         }
 
-        const clamped = clampFurnitureToRoom(
-            { ...current, x: current.x + dx, y: current.y + dy },
-            this.state.room
-        );
-        if (clamped.x === current.x && clamped.y === current.y) {
+        const clamped = clampGroupDelta(targets, dx, dy, this.state.room);
+        if (clamped.dx === 0 && clamped.dy === 0) {
             return { ok: true, moved: false };
         }
 
+        const key = Array.from(idSet).sort().join('|');
         const now = Date.now();
-        const shouldCoalesce = this._lastNudgeId === id && (now - this._lastNudgeAt) < NUDGE_COALESCE_MS && this.undoStack.length > 0;
+        const shouldCoalesce = this._lastNudgeKey === key && (now - this._lastNudgeAt) < NUDGE_COALESCE_MS && this.undoStack.length > 0;
         if (!shouldCoalesce) {
-            this.pushHistory(null, `הזזת "${current.name}"`);
+            const label = targets.length === 1 ? `הזזת "${targets[0].name}"` : `הזזת ${targets.length} פריטים`;
+            this.pushHistory(null, label);
         }
-        this._lastNudgeId = id;
+        this._lastNudgeKey = key;
         this._lastNudgeAt = now;
 
-        this.state.furniture[index] = { ...current, x: clamped.x, y: clamped.y };
+        this.state.furniture = this.state.furniture.map((f) => {
+            if (!idSet.has(f.id)) return f;
+            return {
+                ...f,
+                x: round1(f.x + clamped.dx),
+                y: round1(f.y + clamped.dy)
+            };
+        });
         this._emit('nudge');
         return { ok: true, moved: true };
     }
+
+    // --- Layer Groups ---
+
+    createGroup(itemIds, name = '') {
+        const validSet = new Set(this.state.furniture.map(f => f.id));
+        const uniqueIds = [];
+        for (const id of itemIds || []) {
+            if (validSet.has(id) && !uniqueIds.includes(id)) uniqueIds.push(id);
+        }
+        if (uniqueIds.length === 0) {
+            return { ok: false, error: 'בחר לפחות פריט אחד ליצירת קבוצה' };
+        }
+
+        const members = this.state.furniture.filter(f => uniqueIds.includes(f.id));
+        const allLocked = members.every(m => m.isFixed);
+        const group = createGroupItem({
+            name: name || `קבוצה ${this.state.groups.length + 1}`,
+            isLocked: allLocked
+        }, this.state.groups.length + 1);
+
+        let highestIdx = -1;
+        this.state.furniture.forEach((f, i) => {
+            if (uniqueIds.includes(f.id) && i > highestIdx) highestIdx = i;
+        });
+
+        this.pushHistory(null, `יצירת קבוצה "${group.name}"`);
+        this.state.groups.push(group);
+        const idSet = new Set(uniqueIds);
+        this.state.furniture = this.state.furniture.map(f =>
+            idSet.has(f.id) ? { ...f, groupId: group.id } : f
+        );
+        this._makeGroupContiguous(group.id, highestIdx);
+        this._pruneEmptyGroups();
+        this.state.selectedGroupId = group.id;
+        this.state.selectedIds = this.getGroupMembers(group.id).map(m => m.id);
+        this._emit('group');
+        return { ok: true, group };
+    }
+
+    ungroup(groupId) {
+        const grp = this.getGroupById(groupId);
+        if (!grp) return { ok: false };
+        const memberIds = this.getGroupMembers(groupId).map(m => m.id);
+
+        this.pushHistory(null, `פירוק קבוצה "${grp.name}"`);
+        this.state.furniture = this.state.furniture.map(f =>
+            f.groupId === groupId ? { ...f, groupId: null } : f
+        );
+        this.state.groups = this.state.groups.filter(g => g.id !== groupId);
+        this.state.selectedGroupId = null;
+        this.state.selectedIds = memberIds;
+        this._emit('group');
+        return { ok: true, memberIds };
+    }
+
+    renameGroup(groupId, name) {
+        const idx = this.state.groups.findIndex(g => g.id === groupId);
+        if (idx === -1) return { ok: false };
+        const clean = String(name || '').trim();
+        if (!clean) return { ok: false, error: 'שם הקבוצה לא יכול להיות ריק' };
+        if (this.state.groups[idx].name === clean) return { ok: true, group: this.state.groups[idx] };
+
+        this.pushHistory(null, `שינוי שם קבוצה "${this.state.groups[idx].name}"`);
+        this.state.groups[idx] = { ...this.state.groups[idx], name: clean };
+        this._emit('group');
+        return { ok: true, group: this.state.groups[idx] };
+    }
+
+    toggleGroupCollapsed(groupId) {
+        const idx = this.state.groups.findIndex(g => g.id === groupId);
+        if (idx === -1) return { ok: false };
+        const nextCollapsed = !this.state.groups[idx].collapsed;
+        this.state.groups[idx] = { ...this.state.groups[idx], collapsed: nextCollapsed };
+        this._emit('group-ui');
+        return { ok: true, collapsed: nextCollapsed };
+    }
+
+    addItemToGroup(itemId, groupId) {
+        const grp = this.getGroupById(groupId);
+        const idx = this.state.furniture.findIndex(f => f.id === itemId);
+        if (!grp || idx === -1) return { ok: false };
+        if (this.state.furniture[idx].groupId === groupId) return { ok: true };
+
+        this.pushHistory(null, `הוספה לקבוצה "${grp.name}"`);
+        const nextFixed = grp.isLocked ? true : this.state.furniture[idx].isFixed;
+        this.state.furniture[idx] = { ...this.state.furniture[idx], groupId, isFixed: nextFixed };
+        this._makeGroupContiguous(groupId);
+        this._pruneEmptyGroups();
+        if (this.state.selectedGroupId === groupId) {
+            this.state.selectedIds = this.getGroupMembers(groupId).map(m => m.id);
+        }
+        this._emit('group');
+        return { ok: true };
+    }
+
+    removeItemFromGroup(itemId) {
+        const idx = this.state.furniture.findIndex(f => f.id === itemId);
+        if (idx === -1 || !this.state.furniture[idx].groupId) return { ok: false };
+        const oldGroupId = this.state.furniture[idx].groupId;
+        const grp = this.getGroupById(oldGroupId);
+
+        this.pushHistory(null, grp ? `הוצאה מקבוצה "${grp.name}"` : 'הוצאה מקבוצה');
+        this.state.furniture[idx] = { ...this.state.furniture[idx], groupId: null };
+        this._pruneEmptyGroups();
+        this._syncGroupLockFromMembers(oldGroupId);
+        if (this.state.selectedGroupId === oldGroupId) {
+            this._sanitizeSelection();
+        }
+        this._emit('group');
+        return { ok: true };
+    }
+
+    setGroupLock(groupId, locked) {
+        const gIdx = this.state.groups.findIndex(g => g.id === groupId);
+        if (gIdx === -1) return { ok: false };
+        const nextLocked = Boolean(locked);
+        const grp = this.state.groups[gIdx];
+
+        this.pushHistory(null, nextLocked ? `נעילת קבוצה "${grp.name}"` : `ביטול נעילת קבוצה "${grp.name}"`);
+        this.state.groups[gIdx] = { ...grp, isLocked: nextLocked };
+        this.state.furniture = this.state.furniture.map(f =>
+            f.groupId === groupId ? { ...f, isFixed: nextLocked } : f
+        );
+        this._emit('lock');
+        return { ok: true, isLocked: nextLocked };
+    }
+
+    toggleGroupLock(groupId) {
+        const grp = this.getGroupById(groupId);
+        if (!grp) return { ok: false };
+        const members = this.getGroupMembers(groupId);
+        const currentlyLocked = grp.isLocked || (members.length > 0 && members.every(m => m.isFixed));
+        return this.setGroupLock(groupId, !currentlyLocked);
+    }
+
+    rotateGroup(groupId, deltaDeg = 90) {
+        const grp = this.getGroupById(groupId);
+        if (!grp) return { ok: false };
+        const members = this.getGroupMembers(groupId);
+        if (members.length === 0) return { ok: false };
+        if (grp.isLocked || members.some(m => m.isFixed)) {
+            return { ok: false, error: 'לא ניתן לסובב קבוצה נעולה' };
+        }
+
+        const rotated = rotateGroupInRoom(members, this.state.room, deltaDeg);
+        if (!rotated.ok) {
+            return { ok: false, error: 'לא ניתן לסובב — הקבוצה תחרוג מגבולות החדר' };
+        }
+
+        const updateMap = new Map(rotated.updates.map(u => [u.id, u]));
+        this.pushHistory(null, `סיבוב קבוצה "${grp.name}"`);
+        this.state.furniture = this.state.furniture.map((f) => {
+            const u = updateMap.get(f.id);
+            return u ? { ...f, x: u.x, y: u.y, rotation: u.rotation } : f;
+        });
+        this._emit('rotate');
+        return { ok: true };
+    }
+
+    duplicateGroup(groupId) {
+        const grp = this.getGroupById(groupId);
+        if (!grp) return { ok: false };
+        const members = this.getGroupMembers(groupId);
+        if (members.length === 0) return { ok: false };
+
+        const clamped = clampGroupDelta(members, 15, 15, this.state.room);
+        const newGroup = createGroupItem({
+            name: `${grp.name} (עותק)`,
+            isLocked: false,
+            collapsed: grp.collapsed
+        }, this.state.groups.length + 1);
+
+        const copies = members.map((m) => createFurnitureItem({
+            ...m,
+            id: undefined,
+            x: round1(m.x + clamped.dx),
+            y: round1(m.y + clamped.dy),
+            isFixed: false,
+            groupId: newGroup.id,
+            cutout: m.cutout ? { ...m.cutout } : null
+        }));
+
+        this.pushHistory(null, `שכפול קבוצה "${grp.name}"`);
+        this.state.groups.push(newGroup);
+        this.state.furniture.push(...copies);
+        this.state.selectedGroupId = newGroup.id;
+        this.state.selectedIds = copies.map(c => c.id);
+        this._emit('duplicate');
+        return { ok: true, group: newGroup, items: copies };
+    }
+
+    deleteGroup(groupId) {
+        const grp = this.getGroupById(groupId);
+        if (!grp) return { ok: false };
+        const memberCount = this.getGroupMembers(groupId).length;
+
+        this.pushHistory(null, `מחיקת קבוצה "${grp.name}"`);
+        this.state.furniture = this.state.furniture.filter(f => f.groupId !== groupId);
+        this.state.groups = this.state.groups.filter(g => g.id !== groupId);
+        this._sanitizeSelection();
+        this._emit('delete');
+        return { ok: true, count: memberCount };
+    }
+
+    reorderGroupZOrder(groupId, direction) {
+        const members = this.state.furniture.filter(f => f.groupId === groupId);
+        if (members.length === 0) return { ok: false };
+        const others = this.state.furniture.filter(f => f.groupId !== groupId);
+
+        let firstIdx = -1;
+        let lastIdx = -1;
+        this.state.furniture.forEach((f, i) => {
+            if (f.groupId === groupId) {
+                if (firstIdx === -1) firstIdx = i;
+                lastIdx = i;
+            }
+        });
+
+        let nextList = null;
+        if (direction === 'front') {
+            if (lastIdx >= this.state.furniture.length - 1) return { ok: false };
+            nextList = [...others, ...members];
+        } else if (direction === 'back') {
+            if (firstIdx <= 0) return { ok: false };
+            nextList = [...members, ...others];
+        } else if (direction === 'forward') {
+            if (lastIdx >= this.state.furniture.length - 1) return { ok: false };
+            const afterItem = this.state.furniture[lastIdx + 1];
+            let blockEnd = lastIdx + 1;
+            if (afterItem.groupId) {
+                while (blockEnd + 1 < this.state.furniture.length && this.state.furniture[blockEnd + 1].groupId === afterItem.groupId) {
+                    blockEnd += 1;
+                }
+            }
+            const beforeSlice = this.state.furniture.slice(0, firstIdx);
+            const jumpedSlice = this.state.furniture.slice(lastIdx + 1, blockEnd + 1);
+            const afterSlice = this.state.furniture.slice(blockEnd + 1);
+            nextList = [...beforeSlice, ...jumpedSlice, ...members, ...afterSlice];
+        } else if (direction === 'backward') {
+            if (firstIdx <= 0) return { ok: false };
+            const prevItem = this.state.furniture[firstIdx - 1];
+            let blockStart = firstIdx - 1;
+            if (prevItem.groupId) {
+                while (blockStart - 1 >= 0 && this.state.furniture[blockStart - 1].groupId === prevItem.groupId) {
+                    blockStart -= 1;
+                }
+            }
+            const beforeSlice = this.state.furniture.slice(0, blockStart);
+            const jumpedSlice = this.state.furniture.slice(blockStart, firstIdx);
+            const afterSlice = this.state.furniture.slice(lastIdx + 1);
+            nextList = [...beforeSlice, ...members, ...jumpedSlice, ...afterSlice];
+        }
+
+        if (!nextList) return { ok: false };
+        this.pushHistory(null, 'שינוי סדר שכבות');
+        this.state.furniture = nextList;
+        this._emit('layer');
+        return { ok: true };
+    }
+
+    // --- Single-Item Z-Order ---
 
     bringForward(id) {
         const idx = this.state.furniture.findIndex(f => f.id === id);
@@ -625,7 +1466,47 @@ export class RoomStore {
         return { ok: true };
     }
 
-    // Decoupled reference snapshot (does NOT wipe uploaded floor-plan image!)
+    reorderLayerByIds(draggedId, targetId, insertAbove = true) {
+        if (!draggedId || !targetId || draggedId === targetId) return { ok: false };
+        const fromArr = this.state.furniture.findIndex(f => f.id === draggedId);
+        const targetArr = this.state.furniture.findIndex(f => f.id === targetId);
+        if (fromArr === -1 || targetArr === -1) return { ok: false };
+
+        const dragged = this.state.furniture[fromArr];
+        const target = this.state.furniture[targetArr];
+        if (dragged.groupId !== target.groupId) {
+            const oldGroupId = dragged.groupId;
+            const nextGroupId = target.groupId || null;
+            this.pushHistory(null, 'שינוי סדר שכבות');
+            const [rawMoved] = this.state.furniture.splice(fromArr, 1);
+            const moved = cloneItem(rawMoved);
+            const newTargetArr = this.state.furniture.findIndex(f => f.id === targetId);
+            const insertAt = insertAbove ? newTargetArr + 1 : newTargetArr;
+            moved.groupId = nextGroupId;
+            if (nextGroupId) {
+                const grp = this.getGroupById(nextGroupId);
+                if (grp?.isLocked) moved.isFixed = true;
+            }
+            this.state.furniture.splice(insertAt, 0, moved);
+            if (nextGroupId) this._makeGroupContiguous(nextGroupId);
+            this._pruneEmptyGroups();
+            if (oldGroupId) this._syncGroupLockFromMembers(oldGroupId);
+            if (nextGroupId) this._syncGroupLockFromMembers(nextGroupId);
+            this._emit('layer');
+            return { ok: true };
+        }
+
+        this.pushHistory(null, 'שינוי סדר שכבות');
+        const [moved] = this.state.furniture.splice(fromArr, 1);
+        const newTargetArr = this.state.furniture.findIndex(f => f.id === targetId);
+        const insertAt = insertAbove ? newTargetArr + 1 : newTargetArr;
+        this.state.furniture.splice(insertAt, 0, moved);
+        this._emit('layer');
+        return { ok: true };
+    }
+
+    // --- Decoupled Reference Layer ---
+
     saveCurrentAsReference() {
         if (this.state.furniture.length === 0) {
             return { ok: false, error: 'אין רהיטים לשמירה כשכבת ייחוס' };
@@ -634,14 +1515,14 @@ export class RoomStore {
         this.pushHistory(null, 'שמירת שכבת ייחוס');
         this.state.referenceFurniture = this.state.furniture.map(f => ({
             ...cloneItem(f),
-            id: `${f.id}_ref`
+            id: `${f.id}_ref`,
+            groupId: null
         }));
         this.state.settings = { ...this.state.settings, referenceVisible: true };
         this._emit('reference');
         return { ok: true, count: this.state.referenceFurniture.length };
     }
 
-    // Decoupled background image upload (does NOT wipe referenceFurniture!)
     setBackgroundImage(img, dataUrl) {
         this.pushHistory(null, 'העלאת תמונת רקע');
         this.state.backgroundImage = img || null;
@@ -680,11 +1561,10 @@ export class RoomStore {
         return { ok: true };
     }
 
+    // --- Serialization ---
+
     loadProjectData(data) {
         this.pushHistory(null, 'טעינת פרויקט');
-        this.state.backgroundImage = null;
-        this.state.backgroundImageDataUrl = null;
-        this.state.selectedId = null;
         this._applyInitialData(data);
         this._emit('load');
         return { ok: true };
@@ -694,11 +1574,19 @@ export class RoomStore {
         return {
             version: SCHEMA_VERSION,
             updatedAt: new Date().toISOString(),
-            room: { width: this.state.room.width, height: this.state.room.height },
-            furniture: this.state.furniture.map(cloneItem),
-            referenceFurniture: this.state.referenceFurniture.map(cloneItem),
-            settings: { ...this.state.settings },
-            backgroundImageDataUrl: this.state.backgroundImageDataUrl || null
+            activeRoomId: this.state.activeRoomId,
+            rooms: this.state.rooms.map((r) => ({
+                id: r.id,
+                name: r.name,
+                room: { width: r.room.width, height: r.room.height },
+                houseX: r.houseX,
+                houseY: r.houseY,
+                furniture: r.furniture.map(cloneItem),
+                groups: r.groups.map(cloneGroup),
+                referenceFurniture: r.referenceFurniture.map(cloneItem),
+                backgroundImageDataUrl: r.backgroundImageDataUrl || null
+            })),
+            settings: { ...this.state.settings }
         };
     }
 }
