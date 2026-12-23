@@ -153,5 +153,65 @@ describe('RoomStore', () => {
         // Invalid room size
         const bad = validateProjectPayload({ room: { width: 10, height: 300 }, furniture: [] });
         assert.equal(bad.ok, false);
+
+        // Extended v2.1 settings normalized
+        const ext = validateProjectPayload({
+            room: { width: 400, height: 300 },
+            furniture: [],
+            settings: { referenceVisible: false, backgroundOpacity: 0.35, backgroundFit: 'stretch' }
+        });
+        assert.equal(ext.ok, true);
+        assert.equal(ext.data.settings.referenceVisible, false);
+        assert.equal(ext.data.settings.backgroundOpacity, 0.35);
+        assert.equal(ext.data.settings.backgroundFit, 'stretch');
+    });
+
+    it('preserves backgroundImage across undo/redo and decouples it from referenceFurniture', () => {
+        const store = new RoomStore();
+        store.addFurniture({ name: 'שולחן', width: 120, height: 60, x: 20, y: 20 });
+
+        const fakeImg = { width: 100, height: 100 };
+        store.setBackgroundImage(fakeImg, 'data:image/png;base64,AAA');
+        assert.equal(store.state.backgroundImage, fakeImg);
+
+        // Saving reference snapshot must NOT wipe uploaded background image
+        store.saveCurrentAsReference();
+        assert.equal(store.state.referenceFurniture.length, 1);
+        assert.equal(store.state.backgroundImage, fakeImg);
+
+        // Clearing reference preserves image on undo
+        store.clearReference();
+        assert.equal(store.state.backgroundImage, null);
+        assert.equal(store.state.referenceFurniture.length, 0);
+
+        const undoRes = store.undo();
+        assert.equal(undoRes.ok, true);
+        assert.equal(store.state.backgroundImage, fakeImg);
+        assert.equal(store.state.referenceFurniture.length, 1);
+    });
+
+    it('coalesces rapid arrow-key nudges into a single undo entry and supports clearAllFurniture', () => {
+        const store = new RoomStore();
+        const item = store.addFurniture({ name: 'כסא', width: 50, height: 50, x: 20, y: 20 }).item;
+        const depthAfterAdd = store.undoStack.length;
+
+        store.nudgeFurniture(item.id, 1, 0);
+        store.nudgeFurniture(item.id, 1, 0);
+        store.nudgeFurniture(item.id, 1, 0);
+        assert.equal(store.getById(item.id).x, 23);
+        assert.equal(store.undoStack.length, depthAfterAdd + 1);
+
+        store.undo();
+        assert.equal(store.getById(item.id).x, 20);
+
+        store.addFurniture({ name: 'שידה', width: 60, height: 40, x: 100, y: 100 });
+        assert.equal(store.state.furniture.length, 2);
+        const clearRes = store.clearAllFurniture();
+        assert.equal(clearRes.ok, true);
+        assert.equal(clearRes.count, 2);
+        assert.equal(store.state.furniture.length, 0);
+
+        store.undo();
+        assert.equal(store.state.furniture.length, 2);
     });
 });

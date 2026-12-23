@@ -36,7 +36,6 @@ export function validateProjectPayload(data) {
         return { ok: false, error: 'מבנה הקובץ אינו תקין' };
     }
 
-    // Support legacy array-only furniture JSON files
     if (Array.isArray(data)) {
         const furniture = normalizeStoredFurnitureList(data);
         if (furniture.length === 0 && data.length > 0) {
@@ -68,13 +67,21 @@ export function validateProjectPayload(data) {
     const referenceFurniture = normalizeStoredFurnitureList(data.referenceFurniture);
     const settingsRaw = data.settings && typeof data.settings === 'object' ? data.settings : {};
     const gridSnap = Number(settingsRaw.gridSnapCm);
+    const bgOpacity = Number(settingsRaw.backgroundOpacity);
 
     const settings = {
         snapEnabled: typeof settingsRaw.snapEnabled === 'boolean' ? settingsRaw.snapEnabled : DEFAULT_SETTINGS.snapEnabled,
         gridSnapCm: Number.isFinite(gridSnap) ? clamp(Math.round(gridSnap), 1, 50) : DEFAULT_SETTINGS.gridSnapCm,
         showWallDistances: typeof settingsRaw.showWallDistances === 'boolean'
             ? settingsRaw.showWallDistances
-            : DEFAULT_SETTINGS.showWallDistances
+            : DEFAULT_SETTINGS.showWallDistances,
+        referenceVisible: typeof settingsRaw.referenceVisible === 'boolean'
+            ? settingsRaw.referenceVisible
+            : DEFAULT_SETTINGS.referenceVisible,
+        backgroundOpacity: Number.isFinite(bgOpacity)
+            ? Math.round(clamp(bgOpacity, 0.05, 1) * 100) / 100
+            : DEFAULT_SETTINGS.backgroundOpacity,
+        backgroundFit: settingsRaw.backgroundFit === 'stretch' ? 'stretch' : 'contain'
     };
 
     const backgroundImageDataUrl =
@@ -104,7 +111,6 @@ export function saveToLocalStorage(serializedState) {
         globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(serializedState));
         return { ok: true };
     } catch (err) {
-        // Retry without embedded background image if quota was exceeded
         if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
             try {
                 const compact = { ...serializedState, backgroundImageDataUrl: null };

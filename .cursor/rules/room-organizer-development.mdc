@@ -1,5 +1,5 @@
 ---
-description: Development rules and architecture conventions for Room Organizer (מסדר החדר)
+description: Development rules, architecture conventions, and anti-AI-slop craft guidelines for Room Organizer (מסדר החדר)
 globs:
 alwaysApply: true
 ---
@@ -8,17 +8,24 @@ alwaysApply: true
 
 ## Architecture & File Structure
 - Keep the project **zero-build** using native browser ES modules (`index.html`, `css/`, `js/`).
-- Keep pure logic modules (`js/constants.js`, `js/geometry.js`, `js/state.js`, `js/bulk-import.js`) strictly **DOM-free** so they can be tested directly with `node --test`.
-- Store all room and furniture coordinates and dimensions in **centimeters (cm)** inside state and geometry calculations. Convert to CSS/device pixels only inside `js/renderer.js` and pointer handlers.
-- Never interpolate user-supplied strings into `innerHTML`; build dynamic DOM with `document.createElement` and `textContent`.
+- Keep pure logic modules (`js/constants.js`, `js/geometry.js`, `js/state.js`, `js/bulk-import.js`) strictly **DOM-free** so they run cleanly under `node --test`.
+- Store all room and furniture coordinates and dimensions in **centimeters (cm)** in state and geometry helpers. Convert to CSS/device pixels only inside `js/renderer.js` and pointer handlers.
+- Never interpolate user-supplied strings into `innerHTML`; build dynamic DOM strictly with `document.createElement` and `textContent`.
 
-## UX & Localization
-- Maintain full Hebrew UI with `lang="he" dir="rtl"`.
-- Render numeric coordinates/dimensions with `tabular-nums` and explicit `ctx.direction = 'ltr'` on canvas rulers so RTL never scrambles numbers.
-- Bind keyboard shortcuts via `e.code` (layout-independent) so shortcuts work identically in Hebrew and English keyboard layouts.
-- Replace blocking `alert()` / `confirm()` calls with non-blocking toasts and the custom `#confirmModal`.
+## Visual Craft & Anti-AI-Slop Rules
+- Aesthetic contract: **Swiss Architectural Blueprint & Vellum** (`#EAECEF` mat, `#FFFFFF` sheet, `#0F4C81` Blueprint Cobalt, `#B83227` Drafting Red-Pencil, `#5A6572` AA muted ink).
+- Keep all CSS colors inside `css/tokens.css` (zero hardcoded hex/rgb outside tokens).
+- Use unified inline stroke SVG icons (`js/icons.js`) across UI and geometric vector glyphs on `<canvas>` — **zero OS emojis**.
+- Avoid generic AI defaults: no cream+terracotta palette, no purple gradients, no `backdrop-filter` glass blur, no `999px` pill badge spam, no nested double scrollbars, no dashed empty-state boxes, no Hebrew `letter-spacing`.
+- Ensure WCAG AA contrast (`>= 4.5:1`) and `@media (prefers-reduced-motion: reduce)`.
+
+## UX, RTL & Localization
+- Full Hebrew UI (`lang="he" dir="rtl"`). Use natural Hebrew copy (`שכבת ייחוס`, `בצע מחדש`, `נעל / בטל נעילה`, `עומק` alongside `רוחב`, singular/plural via `formatCount()`).
+- Wrap numeric dimensions/coordinates inside RTL strings with `<bdi class="ltr-num">` or `ltrIsolate()`, keep `<input type="number">` with `dir="ltr"` and inline `ס"מ` suffixes.
+- Bind keyboard shortcuts via `e.code` (layout-independent across Hebrew and English keyboards).
+- Keep modal focus traps (`Tab`/`Shift+Tab`), focus restoration on close, and cancel-default focus on destructive confirm dialogs.
 
 ## Tooling & Workflow
-- Local development server: always use port `8000` (`npm run serve` or `python3 -m http.server 8000`).
-- Run unit tests with `npm test` (`node --test tests/*.test.js`) before committing.
+- Local development server: port `8000` (`npm run serve` or `python3 -m http.server 8000`).
+- Run `npm test` (`node --test tests/*.test.js`) and `node --check js/*.js` before committing.
 - Git commits: write commit messages in **English**; communicate with the user in **Hebrew**.
