@@ -2,23 +2,38 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     clampFurnitureToRoom,
+    clampGroupDelta,
     computeFurnitureDistance,
+    computeGroupSnappedDelta,
     computePixelSnapThreshold,
     computePlacementPositions,
     computePointDistance,
+    computeResizedCutout,
     computeResizedItem,
     computeSnappedPosition,
+    computeSnappedRoomPosition,
     computeWallDistances,
+    effectiveCutoutToLocal,
     findFurnitureAtPoint,
+    findNextRoomPosition,
     fitsInRoom,
     formatCm,
     formatCount,
     formatDistanceLabel,
     getContrastTextColor,
+    getEffectiveCutout,
     getEffectiveSize,
     getFurnitureBounds,
+    getFurniturePolygon,
+    getFurnitureRects,
+    getHouseBounds,
+    getInnerCornerPoint,
+    getMultiBounds,
+    itemIntersectsRect,
+    normalizeCutout,
     pointInFurniture,
     rotateFurnitureInRoom,
+    rotateGroupInRoom,
     snapRulerPoint
 } from '../js/geometry.js';
 
@@ -288,5 +303,115 @@ describe('geometry helpers', () => {
             lockOrtho: true
         });
         assert.equal(ortho.y, 30);
+    });
+
+    it('normalizes, rotates, hit-tests, measures, and resizes L-shape cutouts accurately', () => {
+        // Normalization clamps inside [min, dim - min]
+        assert.deepEqual(normalizeCutout({ corner: 'bottom-right', width: 2, height: 500 }, 200, 150, 5), {
+            corner: 'bottom-right',
+            width: 5,
+            height: 145
+        });
+        assert.equal(normalizeCutout({ corner: 'bad', width: 50, height: 50 }, 200, 150), null);
+
+        // Effective cutout rotates CW and swaps dimensions at 90/270
+        const sofa = {
+            id: 'lsofa',
+            width: 240,
+            height: 180,
+            x: 20,
+            y: 20,
+            rotation: 90,
+            cutout: { corner: 'bottom-right', width: 140, height: 100 }
+        };
+        const effCut = getEffectiveCutout(sofa);
+        assert.deepEqual(effCut, { corner: 'bottom-left', width: 100, height: 140 });
+        assert.deepEqual(effectiveCutoutToLocal(effCut, 90, 240, 180), sofa.cutout);
+
+        // Hit-testing at 0°: clicks inside empty cutout void miss the sofa
+        const sofa0 = { ...sofa, rotation: 0 };
+        assert.equal(getFurnitureRects(sofa0).length, 2);
+        assert.equal(getFurniturePolygon(sofa0).length, 6);
+        // Bounds: x 20..260, y 20..200. Cutout bottom-right 140x100 => void x 120..260, y 100..200
+        assert.equal(pointInFurniture(50, 50, sofa0), true);   // solid left column
+        assert.equal(pointInFurniture(200, 50, sofa0), true);  // solid top-right arm
+        assert.equal(pointInFurniture(200, 160, sofa0), false); // empty void!
+        assert.deepEqual(getInnerCornerPoint(sofa0), { x: 120, y: 100, corner: 'bottom-right' });
+
+        // Coffee table placed neatly inside L-sofa nook does NOT overlap
+        const nookTable = { id: 'tbl', width: 80, height: 60, x: 150, y: 130, rotation: 0 };
+        const dist = computeFurnitureDistance(sofa0, nookTable);
+        assert.equal(dist.overlapping, false);
+        assert.equal(dist.edgeDistance, 30); // gap to inner left/top walls is min(150-120=30, 130-100=30)
+
+        // Free ruler snaps to inner reflex corner
+        const snappedInner = snapRulerPoint({ x: 123, y: 98 }, room, [sofa0], {
+            snapEnabled: true,
+            gridSnapCm: 5,
+            snapThresholdCm: 7
+        });
+        assert.equal(snappedInner.x, 120);
+        assert.equal(snappedInner.y, 100);
+        assert.equal(snappedInner.snapped, true);
+
+        // Resizing cutout by dragging inner corner
+        const resizedCut = computeResizedCutout(sofa0, { x: 160, y: 120 }, room, [], {
+            snapEnabled: false
+        });
+        assert.deepEqual(resizedCut.cutout, { corner: 'bottom-right', width: 100, height: 80 });
+    });
+
+    it('computes group bounds, clamped/snapped delta, rotation, and marquee intersection', () => {
+        const items = [
+            { id: 'a', width: 100, height: 50, x: 40, y: 40, rotation: 0 },
+            { id: 'b', width: 60, height: 50, x: 160, y: 40, rotation: 0 }
+        ];
+        const gb = getMultiBounds(items);
+        assert.equal(gb.left, 40);
+        assert.equal(gb.right, 220);
+        assert.equal(gb.width, 180);
+        assert.equal(gb.height, 50);
+
+        const clamped = clampGroupDelta(items, -100, 300, room);
+        assert.equal(clamped.dx, -40);
+        assert.equal(clamped.dy, 210);
+
+        const snapped = computeGroupSnappedDelta(items, -37, 0, items, room, {
+            snapEnabled: true,
+            gridSnapCm: 5,
+            snapThresholdCm: 7
+        });
+        assert.equal(snapped.dx, -40);
+        assert.ok(snapped.guides.some(g => g.axis === 'x' && g.posCm === 0));
+
+        const rot = rotateGroupInRoom(items, room, 90);
+        assert.equal(rot.ok, true);
+        assert.equal(rot.updates[0].rotation, 90);
+        assert.equal(rot.updates[1].rotation, 90);
+
+        assert.equal(itemIntersectsRect(items[0], { left: 100, top: 20, right: 150, bottom: 100 }), true);
+        assert.equal(itemIntersectsRect(items[1], { left: 100, top: 20, right: 150, bottom: 100 }), false);
+    });
+
+    it('computes house bounds, room-to-room snapping, and next room placement', () => {
+        const rooms = [
+            { id: 'r1', houseX: 0, houseY: 0, room: { width: 400, height: 300 } },
+            { id: 'r2', houseX: 400, houseY: 0, room: { width: 350, height: 320 } }
+        ];
+        const hb = getHouseBounds(rooms);
+        assert.equal(hb.width, 750);
+        assert.equal(hb.height, 320);
+
+        const nextPos = findNextRoomPosition({ width: 300, height: 250 }, rooms);
+        assert.deepEqual(nextPos, { x: 750, y: 0 });
+
+        const snapped = computeSnappedRoomPosition(412, 8, rooms[1], [rooms[0]], {
+            snapEnabled: true,
+            gridSnapCm: 10,
+            snapThresholdCm: 20
+        });
+        assert.equal(snapped.x, 400);
+        assert.equal(snapped.y, 0);
+        assert.equal(snapped.guides.length, 2);
     });
 });

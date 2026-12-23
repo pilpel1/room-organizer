@@ -1,5 +1,5 @@
 import { CATEGORIES, COLOR_PALETTE, FURNITURE_LIMITS } from './constants.js';
-import { fitsInRoom, ltrIsolate, normalizeRotation, round1 } from './geometry.js';
+import { fitsInRoom, ltrIsolate, normalizeCutout, normalizeRotation, round1 } from './geometry.js';
 import { isValidHexColor } from './state.js';
 
 const HEADER_TOKENS = ['שם', 'רהיט', 'name', 'title', 'רוחב', 'width', 'אורך', 'עומק', 'גובה', 'height', 'length', 'depth'];
@@ -73,20 +73,25 @@ function validateRowItem(rawItem, room, colorIndex) {
         };
     }
 
+    const cleanW = round1(width);
+    const cleanH = round1(height);
     const resolved = resolveColorAndCategory(rawItem.color || rawItem.category, colorIndex);
     const hasExplicitPos = Number.isFinite(Number(rawItem.x)) && Number.isFinite(Number(rawItem.y)) &&
         rawItem.x !== '' && rawItem.y !== '' && rawItem.x !== undefined && rawItem.y !== undefined;
+    const cutout = normalizeCutout(rawItem.cutout, cleanW, cleanH);
 
     return {
         valid: true,
         error: null,
         item: {
             name,
-            width: round1(width),
-            height: round1(height),
+            width: cleanW,
+            height: cleanH,
             rotation,
             color: resolved.color,
             category: rawItem.category && !resolved.category ? String(rawItem.category) : resolved.category,
+            shape: typeof rawItem.shape === 'string' ? rawItem.shape : '',
+            ...(cutout ? { cutout } : {}),
             isFixed: parseFixedFlag(rawItem.isFixed),
             ...(hasExplicitPos ? { x: round1(Number(rawItem.x)), y: round1(Number(rawItem.y)), hasExplicitPos: true } : {})
         }

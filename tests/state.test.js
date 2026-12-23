@@ -214,4 +214,167 @@ describe('RoomStore', () => {
         store.undo();
         assert.equal(store.state.furniture.length, 2);
     });
+
+    it('supports L-shape cutout updates, clamping on resize, deep-cloned undo, and allowFixed drag override', () => {
+        const store = new RoomStore();
+        const sofa = store.addFurniture({
+            name: 'ספה פינתית',
+            width: 240,
+            height: 180,
+            x: 20,
+            y: 20,
+            cutout: { corner: 'bottom-right', width: 140, height: 100 }
+        }).item;
+        assert.deepEqual(sofa.cutout, { corner: 'bottom-right', width: 140, height: 100 });
+
+        // Shrinking outer width clamps cutout automatically
+        const snap = store.captureSnapshot();
+        store.resizeFurnitureTransient(sofa.id, { x: 20, y: 20, width: 120, height: 180 });
+        assert.equal(store.getById(sofa.id).cutout.width, 115); // clamped to 120 - 5
+        store.commitFurnitureTransform(sofa.id, snap, 'שינוי גודל');
+
+        // Undo restores original cutout cleanly (no reference aliasing)
+        store.undo();
+        assert.deepEqual(store.getById(sofa.id).cutout, { corner: 'bottom-right', width: 140, height: 100 });
+
+        // Transient cutout drag commits only when changed
+        const cutSnap = store.captureSnapshot();
+        store.resizeCutoutTransient(sofa.id, { corner: 'bottom-right', width: 100, height: 80 });
+        assert.equal(store.commitFurnitureTransform(sofa.id, cutSnap, 'שבירת פינה').changed, true);
+        assert.deepEqual(store.getById(sofa.id).cutout, { corner: 'bottom-right', width: 100, height: 80 });
+
+        // Fixed item blocks regular drag but allows allowFixed override
+        store.toggleLock(sofa.id);
+        store.moveFurnitureTransient(sofa.id, 80, 60);
+        assert.equal(store.getById(sofa.id).x, 20);
+        store.moveFurnitureTransient(sofa.id, 80, 60, { allowFixed: true });
+        assert.equal(store.getById(sofa.id).x, 80);
+        assert.equal(store.getById(sofa.id).y, 60);
+        assert.equal(store.getById(sofa.id).isFixed, true);
+    });
+
+    it('manages multi-room projects, switching, duplication, deletion, and house positioning with undo', () => {
+        const store = new RoomStore();
+        const r1Id = store.state.activeRoomId;
+        store.addFurniture({ name: 'ספה', width: 200, height: 90, x: 10, y: 10 });
+
+        const addRes = store.addRoom({ name: 'חדר שינה', width: 360, height: 320 });
+        assert.equal(addRes.ok, true);
+        const r2Id = addRes.room.id;
+        assert.equal(store.state.rooms.length, 2);
+        assert.equal(store.state.activeRoomId, r2Id);
+        assert.equal(store.state.furniture.length, 0);
+        assert.equal(addRes.room.houseX, 400); // placed flush to right of default 400cm room
+
+        store.addFurniture({ name: 'מיטה', width: 160, height: 200, x: 50, y: 50 });
+        store.setActiveRoom(r1Id);
+        assert.equal(store.state.furniture.length, 1);
+        assert.equal(store.state.furniture[0].name, 'ספה');
+
+        // Rename & move in house overview
+        store.renameRoom(r1Id, 'סלון');
+        assert.equal(store.getRoomById(r1Id).name, 'סלון');
+
+        const moveSnap = store.captureSnapshot();
+        store.moveRoomTransient(r2Id, 400, 120);
+        assert.equal(store.commitRoomMove(r2Id, moveSnap).moved, true);
+        store.undo();
+        assert.equal(store.getRoomById(r2Id).houseY, 0);
+
+        // Duplicate room copies furniture independently
+        const dupRes = store.duplicateRoom(r1Id);
+        assert.equal(dupRes.ok, true);
+        assert.equal(store.state.rooms.length, 3);
+        assert.equal(dupRes.room.furniture.length, 1);
+
+        // Delete works down to 1 room and blocks deleting the last remaining room
+        assert.equal(store.deleteRoom(dupRes.room.id).ok, true);
+        assert.equal(store.deleteRoom(r2Id).ok, true);
+        assert.equal(store.state.rooms.length, 1);
+        assert.equal(store.deleteRoom(r1Id).ok, false);
+    });
+
+    it('supports layer groups: create, lock, move, rotate, duplicate, z-order, ungroup, and delete', () => {
+        const store = new RoomStore();
+        const a = store.addFurniture({ name: 'שולחן', width: 100, height: 60, x: 50, y: 50 }).item.id;
+        const b = store.addFurniture({ name: 'כיסא', width: 45, height: 45, x: 160, y: 55 }).item.id;
+        const c = store.addFurniture({ name: 'שידה', width: 50, height: 50, x: 300, y: 200 }).item.id;
+
+        const grpRes = store.createGroup([a, b], 'פינת אוכל');
+        assert.equal(grpRes.ok, true);
+        const gid = grpRes.group.id;
+        assert.equal(store.state.selectedGroupId, gid);
+        assert.equal(store.getGroupMembers(gid).length, 2);
+
+        // Lock group syncs member isFixed and blocks nudge/rotate
+        store.toggleGroupLock(gid);
+        assert.equal(store.getById(a).isFixed, true);
+        assert.equal(store.getById(b).isFixed, true);
+        assert.equal(store.nudgeItems([a, b], 10, 0).ok, false);
+        assert.equal(store.rotateGroup(gid, 90).ok, false);
+
+        // Unlock group and move/rotate/duplicate together
+        store.toggleGroupLock(gid);
+        const moveSnap = store.captureSnapshot();
+        const startPos = new Map([[a, { x: 50, y: 50 }], [b, { x: 160, y: 55 }]]);
+        store.moveItemsTransient([a, b], 20, 10, startPos);
+        assert.equal(store.getById(a).x, 70);
+        assert.equal(store.getById(b).x, 180);
+        assert.equal(store.commitItemsTransform([a, b], moveSnap, 'הזזת קבוצה').moved, true);
+
+        const rotRes = store.rotateGroup(gid, 90);
+        assert.equal(rotRes.ok, true);
+        assert.equal(store.getById(a).rotation, 90);
+        assert.equal(store.getById(b).rotation, 90);
+
+        // Z-order block moves group past standalone item
+        store.reorderGroupZOrder(gid, 'front');
+        const namesFront = store.state.furniture.map(f => f.name);
+        assert.deepEqual(namesFront, ['שידה', 'שולחן', 'כיסא']);
+        store.reorderGroupZOrder(gid, 'back');
+        assert.deepEqual(store.state.furniture.map(f => f.name), ['שולחן', 'כיסא', 'שידה']);
+
+        // Duplicate group
+        const dupRes = store.duplicateGroup(gid);
+        assert.equal(dupRes.ok, true);
+        assert.equal(store.state.groups.length, 2);
+        assert.equal(store.state.furniture.length, 5);
+
+        // Delete duplicated group atomically
+        store.deleteGroup(dupRes.group.id);
+        assert.equal(store.state.groups.length, 1);
+        assert.equal(store.state.furniture.length, 3);
+
+        // Ungroup retains members multi-selected
+        const ungRes = store.ungroup(gid);
+        assert.equal(ungRes.ok, true);
+        assert.equal(store.state.groups.length, 0);
+        assert.equal(store.state.selectedIds.length, 2);
+        assert.equal(store.getById(c).groupId, null);
+    });
+
+    it('validates v3 multi-room payloads with cutouts and groups', () => {
+        const store = new RoomStore();
+        const item = store.addFurniture({
+            name: 'ספה פינתית',
+            width: 240,
+            height: 180,
+            x: 10,
+            y: 10,
+            cutout: { corner: 'bottom-right', width: 120, height: 90 }
+        }).item;
+        store.createGroup([item.id], 'סלון');
+        store.addRoom({ name: 'חדר עבודה', width: 320, height: 280, switchTo: false });
+
+        const serialized = store.getSerializableState();
+        assert.equal(serialized.version, 3);
+        assert.equal(serialized.rooms.length, 2);
+
+        const validated = validateProjectPayload(serialized);
+        assert.equal(validated.ok, true);
+        assert.equal(validated.data.rooms.length, 2);
+        assert.equal(validated.data.groups.length, 1);
+        assert.deepEqual(validated.data.furniture[0].cutout, { corner: 'bottom-right', width: 120, height: 90 });
+        assert.equal(validated.data.furniture[0].groupId, validated.data.groups[0].id);
+    });
 });

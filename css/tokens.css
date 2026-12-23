@@ -48,6 +48,12 @@
     --fixed-ink: #5A4634;
     --fixed-border: rgba(90, 70, 52, 0.22);
 
+    /* Layer group containers */
+    --group-surface: #F6F8FA;
+    --group-header-bg: #EEF2F6;
+    --group-border: #CDD5DF;
+    --group-accent-line: rgba(15, 76, 129, 0.34);
+
     /* Interactive neutral tints */
     --hover-tint: rgba(17, 22, 28, 0.06);
     --hover-tint-strong: rgba(17, 22, 28, 0.10);
