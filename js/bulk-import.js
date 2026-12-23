@@ -1,8 +1,8 @@
 import { CATEGORIES, COLOR_PALETTE, FURNITURE_LIMITS } from './constants.js';
-import { fitsInRoom, normalizeRotation, round1 } from './geometry.js';
+import { fitsInRoom, ltrIsolate, normalizeRotation, round1 } from './geometry.js';
 import { isValidHexColor } from './state.js';
 
-const HEADER_TOKENS = ['שם', 'רהיט', 'name', 'title', 'רוחב', 'width', 'אורך', 'גובה', 'height', 'length', 'depth'];
+const HEADER_TOKENS = ['שם', 'רהיט', 'name', 'title', 'רוחב', 'width', 'אורך', 'עומק', 'גובה', 'height', 'length', 'depth'];
 
 function isHeaderRow(cells) {
     if (!cells || cells.length < 3) return false;
@@ -59,7 +59,7 @@ function validateRowItem(rawItem, room, colorIndex) {
         height < FURNITURE_LIMITS.min || height > FURNITURE_LIMITS.max) {
         return {
             valid: false,
-            error: `מידות חייבות להיות בין ${FURNITURE_LIMITS.min} ל-${FURNITURE_LIMITS.max} ס"מ`,
+            error: `מידות חייבות להיות בין ${ltrIsolate(FURNITURE_LIMITS.min)} ל-${ltrIsolate(FURNITURE_LIMITS.max)} ס"מ`,
             item: null
         };
     }
@@ -68,7 +68,7 @@ function validateRowItem(rawItem, room, colorIndex) {
     if (!fitsInRoom(width, height, rotation, room)) {
         return {
             valid: false,
-            error: `גדול מדי לחדר (${room.width}×${room.height} ס"מ)`,
+            error: `גדול מדי לחדר (${ltrIsolate(`${room.width}×${room.height}`)} ס"מ)`,
             item: null
         };
     }

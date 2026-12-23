@@ -12,12 +12,14 @@ import {
     clampFurnitureToRoom,
     fitsInRoom,
     getEffectiveSize,
+    ltrIsolate,
     normalizeRotation,
     rotateFurnitureInRoom,
     round1
 } from './geometry.js';
 
 let idCounter = 0;
+const NUDGE_COALESCE_MS = 500;
 
 function generateId() {
     if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -48,7 +50,8 @@ export function createFurnitureItem(props = {}, colorIndex = 0) {
         rotation,
         isFixed: Boolean(props.isFixed),
         color,
-        category: typeof props.category === 'string' ? props.category : ''
+        category: typeof props.category === 'string' ? props.category : '',
+        shape: typeof props.shape === 'string' ? props.shape : ''
     };
 }
 
@@ -56,11 +59,14 @@ function cloneItem(item) {
     return { ...item };
 }
 
-function cloneSnapshot(state) {
+function cloneSnapshot(state, label = '') {
     return {
+        label,
         room: { width: state.room.width, height: state.room.height },
         furniture: state.furniture.map(cloneItem),
-        referenceFurniture: state.referenceFurniture.map(cloneItem)
+        referenceFurniture: state.referenceFurniture.map(cloneItem),
+        backgroundImage: state.backgroundImage || null,
+        backgroundImageDataUrl: state.backgroundImageDataUrl || null
     };
 }
 
@@ -69,7 +75,7 @@ function validateDimension(value, limits, label) {
     if (!Number.isFinite(num) || num < limits.min || num > limits.max) {
         return {
             ok: false,
-            error: `${label} חייב להיות בין ${limits.min} ל-${limits.max} ס"מ`
+            error: `${label} חייב להיות בין ${ltrIsolate(limits.min)} ל-${ltrIsolate(limits.max)} ס"מ`
         };
     }
     return { ok: true, value: round1(num) };
@@ -85,6 +91,8 @@ export class RoomStore {
         this.undoStack = [];
         this.redoStack = [];
         this._colorSeed = 0;
+        this._lastNudgeId = null;
+        this._lastNudgeAt = 0;
 
         this.state = {
             room: { ...DEFAULT_ROOM },
@@ -140,16 +148,25 @@ export class RoomStore {
         }
     }
 
-    captureSnapshot() {
-        return cloneSnapshot(this.state);
+    _breakNudgeCoalesce() {
+        this._lastNudgeId = null;
+        this._lastNudgeAt = 0;
     }
 
-    pushHistory(snapshot = null) {
+    captureSnapshot(label = '') {
+        return cloneSnapshot(this.state, label);
+    }
+
+    pushHistory(snapshot = null, label = '') {
+        this._breakNudgeCoalesce();
         const entry = snapshot ? {
+            label: label || snapshot.label || '',
             room: { ...snapshot.room },
             furniture: snapshot.furniture.map(cloneItem),
-            referenceFurniture: snapshot.referenceFurniture.map(cloneItem)
-        } : this.captureSnapshot();
+            referenceFurniture: snapshot.referenceFurniture.map(cloneItem),
+            backgroundImage: snapshot.backgroundImage || null,
+            backgroundImageDataUrl: snapshot.backgroundImageDataUrl || null
+        } : this.captureSnapshot(label);
 
         this.undoStack.push(entry);
         if (this.undoStack.length > MAX_HISTORY) {
@@ -166,10 +183,20 @@ export class RoomStore {
         return this.redoStack.length > 0;
     }
 
+    getUndoLabel() {
+        return this.undoStack.length > 0 ? this.undoStack[this.undoStack.length - 1].label : '';
+    }
+
+    getRedoLabel() {
+        return this.redoStack.length > 0 ? this.redoStack[this.redoStack.length - 1].label : '';
+    }
+
     _restoreSnapshot(snapshot) {
         this.state.room = { ...snapshot.room };
         this.state.furniture = snapshot.furniture.map(cloneItem);
         this.state.referenceFurniture = snapshot.referenceFurniture.map(cloneItem);
+        this.state.backgroundImage = snapshot.backgroundImage || null;
+        this.state.backgroundImageDataUrl = snapshot.backgroundImageDataUrl || null;
 
         if (this.state.selectedId && !this.state.furniture.some(f => f.id === this.state.selectedId)) {
             this.state.selectedId = null;
@@ -178,20 +205,22 @@ export class RoomStore {
 
     undo() {
         if (!this.canUndo()) return { ok: false };
-        this.redoStack.push(this.captureSnapshot());
+        this._breakNudgeCoalesce();
         const prev = this.undoStack.pop();
+        this.redoStack.push(this.captureSnapshot(prev.label));
         this._restoreSnapshot(prev);
         this._emit('undo');
-        return { ok: true };
+        return { ok: true, label: prev.label };
     }
 
     redo() {
         if (!this.canRedo()) return { ok: false };
-        this.undoStack.push(this.captureSnapshot());
+        this._breakNudgeCoalesce();
         const next = this.redoStack.pop();
+        this.undoStack.push(this.captureSnapshot(next.label));
         this._restoreSnapshot(next);
         this._emit('redo');
-        return { ok: true };
+        return { ok: true, label: next.label };
     }
 
     getSelected() {
@@ -223,7 +252,6 @@ export class RoomStore {
 
         const nextRoom = { width: wCheck.value, height: hCheck.value };
 
-        // Reject if any existing furniture exceeds new room bounds
         const tooLarge = this.state.furniture.find(
             f => !fitsInRoom(f.width, f.height, f.rotation, nextRoom)
         );
@@ -231,11 +259,11 @@ export class RoomStore {
             const eff = getEffectiveSize(tooLarge);
             return {
                 ok: false,
-                error: `הרהיט "${tooLarge.name}" (${eff.width}×${eff.height} ס"מ) גדול מדי עבור החדר החדש (${nextRoom.width}×${nextRoom.height} ס"מ)`
+                error: `הרהיט "${tooLarge.name}" (${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ) גדול מדי עבור החדר החדש (${ltrIsolate(`${nextRoom.width}×${nextRoom.height}`)} ס"מ)`
             };
         }
 
-        this.pushHistory();
+        this.pushHistory(null, 'שינוי מידות חדר');
         this.state.room = nextRoom;
         this.state.furniture = this.state.furniture.map(f => ({
             ...f,
@@ -255,18 +283,17 @@ export class RoomStore {
     addFurniture(props) {
         const wCheck = validateDimension(props.width, FURNITURE_LIMITS, 'רוחב הרהיט');
         if (!wCheck.ok) return wCheck;
-        const hCheck = validateDimension(props.height, FURNITURE_LIMITS, 'אורך הרהיט');
+        const hCheck = validateDimension(props.height, FURNITURE_LIMITS, 'עומק הרהיט');
         if (!hCheck.ok) return hCheck;
 
         const rotation = normalizeRotation(Number(props.rotation) || 0);
         if (!fitsInRoom(wCheck.value, hCheck.value, rotation, this.state.room)) {
             return {
                 ok: false,
-                error: `הרהיט (${wCheck.value}×${hCheck.value} ס"מ) גדול מדי עבור החדר (${this.state.room.width}×${this.state.room.height} ס"מ)`
+                error: `הרהיט (${ltrIsolate(`${wCheck.value}×${hCheck.value}`)} ס"מ) גדול מדי עבור החדר (${ltrIsolate(`${this.state.room.width}×${this.state.room.height}`)} ס"מ)`
             };
         }
 
-        this.pushHistory();
         const item = createFurnitureItem({
             ...props,
             width: wCheck.value,
@@ -280,6 +307,7 @@ export class RoomStore {
         item.x = clamped.x;
         item.y = clamped.y;
 
+        this.pushHistory(null, `הוספת "${item.name}"`);
         this.state.furniture.push(item);
         this.state.selectedId = item.id;
         this._emit('add');
@@ -295,7 +323,7 @@ export class RoomStore {
         for (let i = 0; i < items.length; i++) {
             const raw = items[i];
             const wCheck = validateDimension(raw.width, FURNITURE_LIMITS, 'רוחב הרהיט');
-            const hCheck = validateDimension(raw.height, FURNITURE_LIMITS, 'אורך הרהיט');
+            const hCheck = validateDimension(raw.height, FURNITURE_LIMITS, 'עומק הרהיט');
             if (!wCheck.ok || !hCheck.ok) continue;
 
             const rotation = normalizeRotation(Number(raw.rotation) || 0);
@@ -318,7 +346,7 @@ export class RoomStore {
             return { ok: false, error: 'אף רהיט לא התאים למידות החדר' };
         }
 
-        this.pushHistory();
+        this.pushHistory(null, 'ייבוא רהיטים');
         this._colorSeed += prepared.length;
         this.state.furniture.push(...prepared);
         this.state.selectedId = prepared[prepared.length - 1].id;
@@ -336,7 +364,7 @@ export class RoomStore {
 
         const wCheck = validateDimension(nextWidth, FURNITURE_LIMITS, 'רוחב הרהיט');
         if (!wCheck.ok) return wCheck;
-        const hCheck = validateDimension(nextHeight, FURNITURE_LIMITS, 'אורך הרהיט');
+        const hCheck = validateDimension(nextHeight, FURNITURE_LIMITS, 'עומק הרהיט');
         if (!hCheck.ok) return hCheck;
 
         const nextRotation = updates.rotation !== undefined
@@ -347,7 +375,7 @@ export class RoomStore {
             const eff = getEffectiveSize({ width: wCheck.value, height: hCheck.value, rotation: nextRotation });
             return {
                 ok: false,
-                error: `המידות החדשות (${eff.width}×${eff.height} ס"מ) גדולות מדי עבור החדר (${this.state.room.width}×${this.state.room.height} ס"מ)`
+                error: `המידות החדשות (${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ) גדולות מדי עבור החדר (${ltrIsolate(`${this.state.room.width}×${this.state.room.height}`)} ס"מ)`
             };
         }
 
@@ -356,17 +384,20 @@ export class RoomStore {
             name: updates.name !== undefined ? (String(updates.name).trim() || DEFAULT_FURNITURE_NAME) : current.name,
             width: wCheck.value,
             height: hCheck.value,
+            x: updates.x !== undefined && Number.isFinite(Number(updates.x)) ? round1(Number(updates.x)) : current.x,
+            y: updates.y !== undefined && Number.isFinite(Number(updates.y)) ? round1(Number(updates.y)) : current.y,
             rotation: nextRotation,
             isFixed: updates.isFixed !== undefined ? Boolean(updates.isFixed) : current.isFixed,
             color: updates.color && isValidHexColor(updates.color) ? updates.color.trim().toUpperCase() : current.color,
-            category: updates.category !== undefined ? updates.category : current.category
+            category: updates.category !== undefined ? updates.category : current.category,
+            shape: updates.shape !== undefined ? updates.shape : current.shape
         };
 
         const clamped = clampFurnitureToRoom(nextItem, this.state.room);
         nextItem.x = clamped.x;
         nextItem.y = clamped.y;
 
-        this.pushHistory();
+        this.pushHistory(null, `עריכת "${current.name}"`);
         this.state.furniture[index] = nextItem;
         this._emit('update');
         return { ok: true, item: nextItem };
@@ -376,7 +407,8 @@ export class RoomStore {
         const index = this.state.furniture.findIndex(f => f.id === id);
         if (index === -1) return { ok: false };
 
-        this.pushHistory();
+        const target = this.state.furniture[index];
+        this.pushHistory(null, `מחיקת "${target.name}"`);
         const [removed] = this.state.furniture.splice(index, 1);
         if (this.state.selectedId === id) {
             this.state.selectedId = null;
@@ -385,11 +417,21 @@ export class RoomStore {
         return { ok: true, item: removed };
     }
 
+    clearAllFurniture() {
+        if (this.state.furniture.length === 0) return { ok: false };
+        this.pushHistory(null, 'ניקוי החדר');
+        const count = this.state.furniture.length;
+        this.state.furniture = [];
+        this.state.selectedId = null;
+        this._emit('clear-all');
+        return { ok: true, count };
+    }
+
     duplicateFurniture(id) {
         const source = this.getById(id);
         if (!source) return { ok: false, error: 'לא נבחר רהיט לשכפול' };
 
-        this.pushHistory();
+        this.pushHistory(null, `שכפול "${source.name}"`);
         const copy = createFurnitureItem({
             ...source,
             id: undefined,
@@ -412,9 +454,10 @@ export class RoomStore {
         const index = this.state.furniture.findIndex(f => f.id === id);
         if (index === -1) return { ok: false };
 
-        this.pushHistory();
-        const nextFixed = !this.state.furniture[index].isFixed;
-        this.state.furniture[index] = { ...this.state.furniture[index], isFixed: nextFixed };
+        const item = this.state.furniture[index];
+        const nextFixed = !item.isFixed;
+        this.pushHistory(null, nextFixed ? `נעילת "${item.name}"` : `ביטול נעילת "${item.name}"`);
+        this.state.furniture[index] = { ...item, isFixed: nextFixed };
         this._emit('lock');
         return { ok: true, isFixed: nextFixed };
     }
@@ -425,7 +468,7 @@ export class RoomStore {
 
         const current = this.state.furniture[index];
         if (current.isFixed) {
-            return { ok: false, error: 'לא ניתן לסובב רהיט קבוע (נעול)' };
+            return { ok: false, error: 'לא ניתן לסובב רהיט נעול' };
         }
 
         const rotated = rotateFurnitureInRoom(current, this.state.room, deltaDeg);
@@ -433,7 +476,7 @@ export class RoomStore {
             return { ok: false, error: 'לא ניתן לסובב — הרהיט יחרוג מגבולות החדר' };
         }
 
-        this.pushHistory();
+        this.pushHistory(null, `סיבוב "${current.name}"`);
         this.state.furniture[index] = {
             ...current,
             rotation: rotated.rotation,
@@ -455,19 +498,42 @@ export class RoomStore {
         this._emit('drag');
     }
 
+    resizeFurnitureTransient(id, { x, y, width, height }) {
+        const index = this.state.furniture.findIndex(f => f.id === id);
+        if (index === -1) return;
+        const current = this.state.furniture[index];
+        if (current.isFixed) return;
+
+        const nextW = round1(Math.max(FURNITURE_LIMITS.min, Math.min(FURNITURE_LIMITS.max, width)));
+        const nextH = round1(Math.max(FURNITURE_LIMITS.min, Math.min(FURNITURE_LIMITS.max, height)));
+        if (!fitsInRoom(nextW, nextH, current.rotation, this.state.room)) return;
+
+        const clamped = clampFurnitureToRoom({ ...current, x, y, width: nextW, height: nextH }, this.state.room);
+        this.state.furniture[index] = { ...current, x: clamped.x, y: clamped.y, width: nextW, height: nextH };
+        this._emit('resize');
+    }
+
     commitFurnitureMove(id, beforeSnapshot) {
+        return this.commitFurnitureTransform(id, beforeSnapshot, 'הזזת רהיט');
+    }
+
+    commitFurnitureTransform(id, beforeSnapshot, label = 'שינוי מיקום') {
         if (!beforeSnapshot) return { ok: false };
         const beforeItem = beforeSnapshot.furniture.find(f => f.id === id);
         const afterItem = this.getById(id);
         if (!beforeItem || !afterItem) return { ok: false };
 
-        const moved = beforeItem.x !== afterItem.x || beforeItem.y !== afterItem.y;
-        if (moved) {
-            this.pushHistory(beforeSnapshot);
+        const changed = beforeItem.x !== afterItem.x ||
+            beforeItem.y !== afterItem.y ||
+            beforeItem.width !== afterItem.width ||
+            beforeItem.height !== afterItem.height;
+
+        if (changed) {
+            this.pushHistory(beforeSnapshot, label || `עדכון "${afterItem.name}"`);
             this._emit('commit');
-            return { ok: true, moved: true };
+            return { ok: true, moved: true, changed: true };
         }
-        return { ok: true, moved: false };
+        return { ok: true, moved: false, changed: false };
     }
 
     nudgeFurniture(id, dx, dy) {
@@ -475,7 +541,7 @@ export class RoomStore {
         if (index === -1) return { ok: false };
         const current = this.state.furniture[index];
         if (current.isFixed) {
-            return { ok: false, error: 'לא ניתן להזיז רהיט קבוע (נעול)' };
+            return { ok: false, error: 'לא ניתן להזיז רהיט נעול' };
         }
 
         const clamped = clampFurnitureToRoom(
@@ -486,7 +552,14 @@ export class RoomStore {
             return { ok: true, moved: false };
         }
 
-        this.pushHistory();
+        const now = Date.now();
+        const shouldCoalesce = this._lastNudgeId === id && (now - this._lastNudgeAt) < NUDGE_COALESCE_MS && this.undoStack.length > 0;
+        if (!shouldCoalesce) {
+            this.pushHistory(null, `הזזת "${current.name}"`);
+        }
+        this._lastNudgeId = id;
+        this._lastNudgeAt = now;
+
         this.state.furniture[index] = { ...current, x: clamped.x, y: clamped.y };
         this._emit('nudge');
         return { ok: true, moved: true };
@@ -496,7 +569,7 @@ export class RoomStore {
         const idx = this.state.furniture.findIndex(f => f.id === id);
         if (idx === -1 || idx >= this.state.furniture.length - 1) return { ok: false };
 
-        this.pushHistory();
+        this.pushHistory(null, 'שינוי סדר שכבות');
         const arr = this.state.furniture;
         [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
         this._emit('layer');
@@ -507,7 +580,7 @@ export class RoomStore {
         const idx = this.state.furniture.findIndex(f => f.id === id);
         if (idx <= 0) return { ok: false };
 
-        this.pushHistory();
+        this.pushHistory(null, 'שינוי סדר שכבות');
         const arr = this.state.furniture;
         [arr[idx], arr[idx - 1]] = [arr[idx - 1], arr[idx]];
         this._emit('layer');
@@ -518,7 +591,7 @@ export class RoomStore {
         const idx = this.state.furniture.findIndex(f => f.id === id);
         if (idx === -1 || idx >= this.state.furniture.length - 1) return { ok: false };
 
-        this.pushHistory();
+        this.pushHistory(null, 'העברה לחזית');
         const [item] = this.state.furniture.splice(idx, 1);
         this.state.furniture.push(item);
         this._emit('layer');
@@ -529,7 +602,7 @@ export class RoomStore {
         const idx = this.state.furniture.findIndex(f => f.id === id);
         if (idx <= 0) return { ok: false };
 
-        this.pushHistory();
+        this.pushHistory(null, 'שליחה לרקע');
         const [item] = this.state.furniture.splice(idx, 1);
         this.state.furniture.unshift(item);
         this._emit('layer');
@@ -545,34 +618,52 @@ export class RoomStore {
         const fromArr = uiIndexToArrayIndex(fromUiIdx, len);
         const toArr = uiIndexToArrayIndex(toUiIdx, len);
 
-        this.pushHistory();
+        this.pushHistory(null, 'שינוי סדר שכבות');
         const [moved] = this.state.furniture.splice(fromArr, 1);
         this.state.furniture.splice(toArr, 0, moved);
         this._emit('layer');
         return { ok: true };
     }
 
+    // Decoupled reference snapshot (does NOT wipe uploaded floor-plan image!)
     saveCurrentAsReference() {
         if (this.state.furniture.length === 0) {
-            return { ok: false, error: 'אין רהיטים לשמירה כרקע רפרנס' };
+            return { ok: false, error: 'אין רהיטים לשמירה כשכבת ייחוס' };
         }
 
-        this.pushHistory();
+        this.pushHistory(null, 'שמירת שכבת ייחוס');
         this.state.referenceFurniture = this.state.furniture.map(f => ({
             ...cloneItem(f),
             id: `${f.id}_ref`
         }));
-        this.state.backgroundImage = null;
-        this.state.backgroundImageDataUrl = null;
+        this.state.settings = { ...this.state.settings, referenceVisible: true };
         this._emit('reference');
         return { ok: true, count: this.state.referenceFurniture.length };
     }
 
+    // Decoupled background image upload (does NOT wipe referenceFurniture!)
     setBackgroundImage(img, dataUrl) {
-        this.pushHistory();
-        this.state.referenceFurniture = [];
+        this.pushHistory(null, 'העלאת תמונת רקע');
         this.state.backgroundImage = img || null;
         this.state.backgroundImageDataUrl = typeof dataUrl === 'string' ? dataUrl : null;
+        this.state.settings = { ...this.state.settings, referenceVisible: true };
+        this._emit('reference');
+        return { ok: true };
+    }
+
+    clearReferenceFurniture() {
+        if (this.state.referenceFurniture.length === 0) return { ok: false };
+        this.pushHistory(null, 'הסרת שכבת ייחוס');
+        this.state.referenceFurniture = [];
+        this._emit('reference');
+        return { ok: true };
+    }
+
+    clearBackgroundImage() {
+        if (!this.state.backgroundImage && !this.state.backgroundImageDataUrl) return { ok: false };
+        this.pushHistory(null, 'הסרת תמונת רקע');
+        this.state.backgroundImage = null;
+        this.state.backgroundImageDataUrl = null;
         this._emit('reference');
         return { ok: true };
     }
@@ -581,7 +672,7 @@ export class RoomStore {
         if (this.state.referenceFurniture.length === 0 && !this.state.backgroundImage && !this.state.backgroundImageDataUrl) {
             return { ok: false };
         }
-        this.pushHistory();
+        this.pushHistory(null, 'הסרת רקע ושכבת ייחוס');
         this.state.referenceFurniture = [];
         this.state.backgroundImage = null;
         this.state.backgroundImageDataUrl = null;
@@ -590,7 +681,7 @@ export class RoomStore {
     }
 
     loadProjectData(data) {
-        this.pushHistory();
+        this.pushHistory(null, 'טעינת פרויקט');
         this.state.backgroundImage = null;
         this.state.backgroundImageDataUrl = null;
         this.state.selectedId = null;
