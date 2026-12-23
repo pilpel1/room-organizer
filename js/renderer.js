@@ -4,16 +4,61 @@ import {
     computePointDistance,
     computeWallDistances,
     formatCm,
+    formatCount,
     formatDistanceLabel,
     getContrastTextColor,
     getEffectiveSize,
-    getFurnitureBounds
+    getFurnitureBounds,
+    ltrIsolate
 } from './geometry.js';
 
 const FONT_FAMILY = "'Heebo', 'Segoe UI', Arial, sans-serif";
 
+// Swiss Architectural Blueprint & Drafting Palette
+const COLOR_COBALT = '#0F4C81';
+const COLOR_COBALT_SOFT = 'rgba(15, 76, 129, 0.14)';
+const COLOR_COBALT_HAIRLINE = 'rgba(15, 76, 129, 0.50)';
+const COLOR_COBALT_BORDER = 'rgba(15, 76, 129, 0.36)';
+
+const COLOR_REF_FILL = 'rgba(15, 76, 129, 0.08)';
+const COLOR_REF_STROKE = '#4F7DA3';
+const COLOR_REF_TEXT = '#2E587A';
+
+const COLOR_RED = '#B83227';
+const COLOR_RED_DARK = '#8F241B';
+const COLOR_RED_SOFT = 'rgba(184, 50, 39, 0.55)';
+const COLOR_RED_PREVIEW = 'rgba(184, 50, 39, 0.65)';
+
+const COLOR_WALL_SHELL = '#2B343E';
+const COLOR_WALL_INNER = '#11161C';
+const COLOR_WALL_OUTER = '#1A2129';
+
+const COLOR_GRID_MINOR = '#F1F3F5';
+const COLOR_GRID_MED = '#E2E6EB';
+const COLOR_GRID_MAJOR = '#CDD4DC';
+
+const COLOR_RULER_TEXT = '#4D5865';
+const COLOR_RULER_TICK = '#8C97A4';
+const COLOR_RULER_CALLOUT = '#1F2933';
+
+const COLOR_LOCKED_OUTLINE = '#5A4634';
+const COLOR_ITEM_BORDER = '#475569';
+
+const WALL_THICKNESS = 7;
+const HANDLE_SIZE = 7;
+const HANDLE_HIT_RADIUS = 11;
+const ROTATE_OFFSET_PX = 18;
+const ROTATE_KNOB_RADIUS = 7.5;
+const SAFETY_BUFFER_PX = 44;
+const CAD_TAG_RADIUS = 3;
+
+function snapHalf(val) {
+    return Math.round(val) + 0.5;
+}
+
 function drawRoundedRect(ctx, x, y, w, h, r) {
-    const radius = Math.min(r, w / 2, h / 2);
+    if (w <= 0 || h <= 0) return;
+    const radius = Math.max(0, Math.min(r, w / 2, h / 2));
     ctx.beginPath();
     ctx.moveTo(x + radius, y);
     ctx.lineTo(x + w - radius, y);
@@ -28,6 +73,7 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
 }
 
 function truncateText(ctx, text, maxWidth) {
+    if (maxWidth <= 0) return '';
     if (ctx.measureText(text).width <= maxWidth) return text;
     let out = text;
     while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
@@ -38,9 +84,61 @@ function truncateText(ctx, text, maxWidth) {
 
 function chooseRulerStep(scale) {
     const minPxBetweenLabels = 44;
-    const rawStep = minPxBetweenLabels / Math.max(0.1, scale);
-    const niceSteps = [20, 25, 50, 100, 200, 250, 500];
-    return niceSteps.find(s => s >= rawStep) || 500;
+    const rawStep = minPxBetweenLabels / Math.max(0.05, scale);
+    const niceSteps = [10, 20, 25, 50, 100, 200, 250, 500, 1000];
+    return niceSteps.find(s => s >= rawStep) || 1000;
+}
+
+function normalizeRot(deg) {
+    return ((Math.round((deg || 0) / 90) * 90) % 360 + 360) % 360;
+}
+
+/**
+ * Draws a crisp geometric vector padlock badge (zero emoji).
+ * Centered at (cx, cy); inner padlock silhouette fits roughly 8x10px.
+ */
+function drawLockBadge(ctx, cx, cy) {
+    const bw = 15;
+    const bh = 15;
+    const bx = cx - bw / 2;
+    const by = cy - bh / 2;
+
+    ctx.save();
+    drawRoundedRect(ctx, bx, by, bw, bh, CAD_TAG_RADIUS);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(43, 52, 62, 0.34)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Shackle (arc + legs)
+    ctx.strokeStyle = '#2B343E';
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.3, cy - 0.3);
+    ctx.lineTo(cx - 2.3, cy - 2.1);
+    ctx.arc(cx, cy - 2.1, 2.3, Math.PI, 0, false);
+    ctx.lineTo(cx + 2.3, cy - 0.3);
+    ctx.stroke();
+
+    // Lock body (8x5.6px)
+    drawRoundedRect(ctx, cx - 4, cy - 0.5, 8, 5.6, 1.1);
+    ctx.fillStyle = '#2B343E';
+    ctx.fill();
+
+    // Crisp keyhole dot
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx, cy + 2.1, 0.95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+function getNearestPointOnBounds(bounds, pt) {
+    return {
+        x: Math.max(bounds.left, Math.min(bounds.right, pt.x)),
+        y: Math.max(bounds.top, Math.min(bounds.bottom, pt.y))
+    };
 }
 
 export class RoomRenderer {
@@ -64,18 +162,20 @@ export class RoomRenderer {
 
     computeMetrics(room, viewportWidth, viewportHeight, zoom = 1) {
         const pad = ROOM_PADDING;
-        const availW = Math.max(160, viewportWidth - pad * 2 - 24);
-        const availH = Math.max(160, viewportHeight - pad * 2 - 24);
+        const availW = Math.max(80, viewportWidth - pad * 2 - SAFETY_BUFFER_PX);
+        const availH = Math.max(80, viewportHeight - pad * 2 - SAFETY_BUFFER_PX);
 
-        const fitScale = Math.min(availW / room.width, availH / room.height, 2.2);
-        const safeZoom = Math.max(0.4, Math.min(3.5, zoom));
-        const scale = Math.max(0.25, fitScale * safeZoom);
+        const roomW = Math.max(1, room.width);
+        const roomH = Math.max(1, room.height);
+        const fitScale = Math.min(availW / roomW, availH / roomH, 3.2);
+        const safeZoom = Math.max(0.4, Math.min(3.5, Number.isFinite(zoom) ? zoom : 1));
+        const scale = Math.max(0.04, fitScale * safeZoom);
 
-        const roomPxW = Math.round(room.width * scale);
-        const roomPxH = Math.round(room.height * scale);
+        const roomPxW = Math.round(roomW * scale);
+        const roomPxH = Math.round(roomH * scale);
         const cssWidth = roomPxW + pad * 2;
         const cssHeight = roomPxH + pad * 2;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
 
         this.metrics = {
             padding: pad,
@@ -119,6 +219,76 @@ export class RoomRenderer {
         };
     }
 
+    _getSelectionGeometry(item, m = this.metrics) {
+        const eff = getEffectiveSize(item);
+        const x = m.offsetX + item.x * m.scale;
+        const y = m.offsetY + item.y * m.scale;
+        const w = eff.width * m.scale;
+        const h = eff.height * m.scale;
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+
+        const handles = [
+            { id: 'nw', x, y, cursor: 'nwse-resize', isCorner: true },
+            { id: 'ne', x: x + w, y, cursor: 'nesw-resize', isCorner: true },
+            { id: 'se', x: x + w, y: y + h, cursor: 'nwse-resize', isCorner: true },
+            { id: 'sw', x, y: y + h, cursor: 'nesw-resize', isCorner: true }
+        ];
+
+        if (w >= 28) {
+            handles.push(
+                { id: 'n', x: cx, y, cursor: 'ns-resize', isCorner: false },
+                { id: 's', x: cx, y: y + h, cursor: 'ns-resize', isCorner: false }
+            );
+        }
+        if (h >= 28) {
+            handles.push(
+                { id: 'e', x: x + w, y: cy, cursor: 'ew-resize', isCorner: false },
+                { id: 'w', x, y: cy, cursor: 'ew-resize', isCorner: false }
+            );
+        }
+
+        const rotate = {
+            x: cx,
+            y: y - ROTATE_OFFSET_PX,
+            anchorX: cx,
+            anchorY: y
+        };
+
+        return { x, y, w, h, cx, cy, eff, handles, rotate };
+    }
+
+    hitTestSelectionHandle(state, px, py) {
+        if (!state || !state.selectedId || !Array.isArray(state.furniture)) return null;
+        const item = state.furniture.find(f => f.id === state.selectedId);
+        if (!item || item.isFixed) return null;
+
+        const geom = this._getSelectionGeometry(item, this.metrics);
+
+        if (Math.hypot(px - geom.rotate.x, py - geom.rotate.y) <= HANDLE_HIT_RADIUS) {
+            return { type: 'rotate', cursor: 'pointer' };
+        }
+
+        let best = null;
+        for (const h of geom.handles) {
+            const dist = Math.hypot(px - h.x, py - h.y);
+            if (dist <= HANDLE_HIT_RADIUS) {
+                if (
+                    !best ||
+                    dist < best.dist - 0.5 ||
+                    (Math.abs(dist - best.dist) <= 0.5 && h.isCorner && !best.isCorner)
+                ) {
+                    best = { id: h.id, cursor: h.cursor, dist, isCorner: h.isCorner };
+                }
+            }
+        }
+
+        if (best) {
+            return { type: 'resize', handle: best.id, cursor: best.cursor };
+        }
+        return null;
+    }
+
     render(state, overlay = {}) {
         this._drawScene(this.ctx, this.metrics, state, overlay);
     }
@@ -127,107 +297,86 @@ export class RoomRenderer {
         const {
             guides = [],
             measurement = null,
+            measurePreview = null,
             hoveredId = null,
             mode = 'select',
+            cursorCm = null,
+            resizingId = null,
             isExport = false,
             exportFooter = ''
         } = overlay;
 
         const { scale, offsetX, offsetY, roomPxW, roomPxH, cssWidth, cssHeight, dpr } = m;
         const room = state.room;
+        const settings = state.settings || {};
+        const referenceVisible = settings.referenceVisible !== false;
+
+        const selectedId = isExport ? null : state.selectedId;
+        const selectedItem = selectedId
+            ? (state.furniture || []).find(f => f.id === selectedId) || null
+            : null;
+        const measureAId = !isExport && measurement?.type === 'furniture' ? measurement.firstId : null;
+        const measureBId = !isExport && measurement?.type === 'furniture' ? measurement.secondId : null;
 
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        // 1. Margin background
-        ctx.fillStyle = isExport ? '#FFFFFF' : '#FAF9F6';
-        ctx.fillRect(0, 0, cssWidth, cssHeight);
-
-        // 2. Room paper floor + subtle elevation shadow on screen
-        if (!isExport) {
-            ctx.save();
-            ctx.shadowColor = 'rgba(30, 36, 43, 0.08)';
-            ctx.shadowBlur = 18;
-            ctx.shadowOffsetY = 4;
+        // 1. Margin background: transparent on screen, pure white on export
+        if (isExport) {
             ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(offsetX, offsetY, roomPxW, roomPxH);
-            ctx.restore();
+            ctx.fillRect(0, 0, cssWidth, cssHeight);
         } else {
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(offsetX, offsetY, roomPxW, roomPxH);
+            ctx.clearRect(0, 0, cssWidth, cssHeight);
         }
 
-        // Clip inside room for background image and grid
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(offsetX, offsetY, roomPxW, roomPxH);
-        ctx.clip();
+        // 2. Room floor sheet + layered soft architectural shadow (screen only)
+        if (!isExport) {
+            const envX = offsetX - WALL_THICKNESS;
+            const envY = offsetY - WALL_THICKNESS;
+            const envW = roomPxW + WALL_THICKNESS * 2;
+            const envH = roomPxH + WALL_THICKNESS * 2;
 
-        // 3. Optional reference background image (aspect-preserving centered cover/contain)
-        if (state.backgroundImage) {
-            const img = state.backgroundImage;
             ctx.save();
-            ctx.globalAlpha = 0.38;
-            ctx.drawImage(img, offsetX, offsetY, roomPxW, roomPxH);
+            ctx.shadowColor = 'rgba(17, 22, 28, 0.08)';
+            ctx.shadowBlur = 26;
+            ctx.shadowOffsetY = 9;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(envX, envY, envW, envH);
+            ctx.restore();
+
+            ctx.save();
+            ctx.shadowColor = 'rgba(17, 22, 28, 0.11)';
+            ctx.shadowBlur = 7;
+            ctx.shadowOffsetY = 2;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(envX, envY, envW, envH);
             ctx.restore();
         }
 
-        // 4. Interior architectural grid
-        if (scale >= 1.15) {
-            ctx.strokeStyle = '#F3F1EC';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            for (let xCm = 10; xCm < room.width; xCm += 10) {
-                if (xCm % 50 === 0) continue;
-                const x = offsetX + xCm * scale;
-                ctx.moveTo(x, offsetY);
-                ctx.lineTo(x, offsetY + roomPxH);
-            }
-            for (let yCm = 10; yCm < room.height; yCm += 10) {
-                if (yCm % 50 === 0) continue;
-                const y = offsetY + yCm * scale;
-                ctx.moveTo(offsetX, y);
-                ctx.lineTo(offsetX + roomPxW, y);
-            }
-            ctx.stroke();
-        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(offsetX, offsetY, roomPxW, roomPxH);
 
-        ctx.strokeStyle = '#E6E2D9';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let xCm = 50; xCm < room.width; xCm += 50) {
-            const x = offsetX + xCm * scale;
-            ctx.moveTo(x, offsetY);
-            ctx.lineTo(x, offsetY + roomPxH);
-        }
-        for (let yCm = 50; yCm < room.height; yCm += 50) {
-            const y = offsetY + yCm * scale;
-            ctx.moveTo(offsetX, y);
-            ctx.lineTo(offsetX + roomPxW, y);
-        }
-        ctx.stroke();
-
-        ctx.restore(); // end room interior clip
-
-        // 5. Architectural rulers
-        this._drawRulers(ctx, m, room);
-
-        // 6. Reference furniture (faded dashed ghost layer)
+        // 3. Clipped interior layers: background image, 3-tier grid, reference ghosts
         ctx.save();
         ctx.beginPath();
         ctx.rect(offsetX, offsetY, roomPxW, roomPxH);
         ctx.clip();
-        for (const refItem of state.referenceFurniture) {
-            this._drawReferenceFurniture(ctx, refItem, m);
+
+        if (state.backgroundImage && referenceVisible) {
+            this._drawBackgroundImage(ctx, state.backgroundImage, settings, m);
         }
-        ctx.restore();
 
-        // 7. Active furniture (bottom-to-top z-order)
-        const selectedId = isExport ? null : state.selectedId;
-        const measureAId = !isExport && measurement?.type === 'furniture' ? measurement.firstId : null;
-        const measureBId = !isExport && measurement?.type === 'furniture' ? measurement.secondId : null;
+        this._drawGrid(ctx, room, settings, m);
 
-        for (const item of state.furniture) {
+        if (referenceVisible && Array.isArray(state.referenceFurniture)) {
+            for (const refItem of state.referenceFurniture) {
+                this._drawReferenceFurniture(ctx, refItem, m);
+            }
+        }
+
+        // 4. Active furniture (bottom-to-top z-order, kept strictly inside room interior)
+        let hoveredSmallItem = null;
+        for (const item of state.furniture || []) {
             const isSelected = item.id === selectedId;
             const isHovered = !isExport && item.id === hoveredId;
             const isMeasureTarget = item.id === measureAId || item.id === measureBId;
@@ -238,110 +387,396 @@ export class RoomRenderer {
                 mode,
                 isExport
             });
-        }
-
-        // 8. Room perimeter walls drawn crisp on top of furniture edges
-        ctx.strokeStyle = '#2B3440';
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(offsetX, offsetY, roomPxW, roomPxH);
-
-        // 9. Interactive overlays (excluded on export)
-        if (!isExport) {
-            // Wall clearance hairlines for selected furniture
-            if (selectedId && state.settings?.showWallDistances && mode === 'select') {
-                const selectedItem = state.furniture.find(f => f.id === selectedId);
-                if (selectedItem) {
-                    this._drawWallDistances(ctx, selectedItem, room, m);
+            if (isHovered) {
+                const eff = getEffectiveSize(item);
+                if (eff.width * scale < 26 || eff.height * scale < 18) {
+                    hoveredSmallItem = item;
                 }
             }
+        }
 
-            // Alignment snap guides during drag
+        ctx.restore(); // end interior clip
+
+        // 5. Exterior architectural walls strictly outside [offsetX, offsetY, roomPxW, roomPxH]
+        this._drawExteriorWalls(ctx, m);
+
+        // 6. Unified Hebrew CAD rulers
+        this._drawRulers(ctx, m, room, {
+            selectedItem: isExport ? null : selectedItem,
+            cursorCm: isExport ? null : cursorCm
+        });
+
+        // 7. Interactive overlays (excluded on export)
+        if (!isExport) {
+            if (selectedItem && settings.showWallDistances && mode === 'select') {
+                this._drawWallDistances(ctx, selectedItem, room, m);
+            }
+
             if (guides.length > 0) {
                 this._drawGuides(ctx, guides, m);
             }
 
-            // Measurement overlay (two furniture items or point-to-point)
+            if (selectedItem && mode === 'select') {
+                this._drawSelectionChrome(ctx, selectedItem, m, {
+                    isResizing: resizingId === selectedItem.id
+                });
+            }
+
+            if (measurePreview) {
+                this._drawMeasurePreview(ctx, state, measurePreview, m);
+            }
+
             if (measurement) {
                 this._drawMeasurement(ctx, state, measurement, m);
+            }
+
+            if (hoveredSmallItem) {
+                this._drawSmallItemHoverCallout(ctx, hoveredSmallItem, m);
             }
         } else if (exportFooter) {
             ctx.save();
             ctx.direction = 'rtl';
-            ctx.fillStyle = '#5A6570';
+            ctx.fillStyle = COLOR_RULER_TEXT;
             ctx.font = `500 12px ${FONT_FAMILY}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(exportFooter, offsetX + roomPxW / 2, offsetY + roomPxH + 28);
+            ctx.fillText(exportFooter, offsetX + roomPxW / 2, offsetY + roomPxH + WALL_THICKNESS + 24);
             ctx.restore();
         }
 
         ctx.restore();
     }
 
-    _drawRulers(ctx, m, room) {
-        const { offsetX, offsetY, roomPxW, roomPxH, scale } = m;
-        const step = chooseRulerStep(scale);
+    _drawBackgroundImage(ctx, img, settings, m) {
+        const { offsetX, offsetY, roomPxW, roomPxH } = m;
+        const opacity = settings.backgroundOpacity ?? 0.35;
+        const fit = settings.backgroundFit || 'contain';
 
         ctx.save();
-        ctx.direction = 'ltr';
-        ctx.font = `500 10px ${FONT_FAMILY}`;
-        ctx.fillStyle = '#6B7280';
-        ctx.strokeStyle = '#9CA3AF';
+        ctx.globalAlpha = Math.max(0, Math.min(1, Number(opacity) || 0));
+        if (fit === 'stretch') {
+            ctx.drawImage(img, offsetX, offsetY, roomPxW, roomPxH);
+        } else {
+            const natW = img.naturalWidth || img.width || 1;
+            const natH = img.naturalHeight || img.height || 1;
+            const ratio = Math.min(roomPxW / natW, roomPxH / natH);
+            const drawW = natW * ratio;
+            const drawH = natH * ratio;
+            const drawX = offsetX + (roomPxW - drawW) / 2;
+            const drawY = offsetY + (roomPxH - drawH) / 2;
+            ctx.drawImage(img, drawX, drawY, drawW, drawH);
+        }
+        ctx.restore();
+    }
+
+    _drawGrid(ctx, room, settings, m) {
+        const { offsetX, offsetY, roomPxW, roomPxH, scale } = m;
+        const minorStep = Math.max(1, Number(settings.gridSnapCm) || 5);
+
+        ctx.save();
         ctx.lineWidth = 1;
 
-        // Top horizontal ruler ticks & labels
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.beginPath();
-        for (let xCm = 0; xCm <= room.width; xCm += step) {
-            const x = offsetX + xCm * scale;
-            ctx.moveTo(x, offsetY - 6);
-            ctx.lineTo(x, offsetY - 1);
-            ctx.fillText(String(xCm), x, offsetY - 9);
-        }
-        if (room.width % step !== 0) {
-            const x = offsetX + roomPxW;
-            ctx.moveTo(x, offsetY - 6);
-            ctx.lineTo(x, offsetY - 1);
-            if (room.width % step >= step * 0.45) {
-                ctx.fillText(String(room.width), x, offsetY - 9);
+        // Tier 1: minor snap grid (only when spacing >= 12px)
+        if (minorStep * scale >= 12) {
+            ctx.strokeStyle = COLOR_GRID_MINOR;
+            ctx.beginPath();
+            for (let xCm = minorStep; xCm < room.width; xCm += minorStep) {
+                if (xCm % 50 === 0 || xCm % 100 === 0) continue;
+                const x = snapHalf(offsetX + xCm * scale);
+                ctx.moveTo(x, offsetY);
+                ctx.lineTo(x, offsetY + roomPxH);
             }
+            for (let yCm = minorStep; yCm < room.height; yCm += minorStep) {
+                if (yCm % 50 === 0 || yCm % 100 === 0) continue;
+                const y = snapHalf(offsetY + yCm * scale);
+                ctx.moveTo(offsetX, y);
+                ctx.lineTo(offsetX + roomPxW, y);
+            }
+            ctx.stroke();
         }
 
-        // Left vertical ruler ticks & labels
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        for (let yCm = 0; yCm <= room.height; yCm += step) {
-            const y = offsetY + yCm * scale;
-            ctx.moveTo(offsetX - 6, y);
-            ctx.lineTo(offsetX - 1, y);
-            ctx.fillText(String(yCm), offsetX - 9, y);
-        }
-        if (room.height % step !== 0) {
-            const y = offsetY + roomPxH;
-            ctx.moveTo(offsetX - 6, y);
-            ctx.lineTo(offsetX - 1, y);
-            if (room.height % step >= step * 0.45) {
-                ctx.fillText(String(room.height), offsetX - 9, y);
+        // Tier 2: 50cm lines
+        if (50 * scale >= 8) {
+            ctx.strokeStyle = COLOR_GRID_MED;
+            ctx.beginPath();
+            for (let xCm = 50; xCm < room.width; xCm += 50) {
+                if (xCm % 100 === 0) continue;
+                const x = snapHalf(offsetX + xCm * scale);
+                ctx.moveTo(x, offsetY);
+                ctx.lineTo(x, offsetY + roomPxH);
             }
+            for (let yCm = 50; yCm < room.height; yCm += 50) {
+                if (yCm % 100 === 0) continue;
+                const y = snapHalf(offsetY + yCm * scale);
+                ctx.moveTo(offsetX, y);
+                ctx.lineTo(offsetX + roomPxW, y);
+            }
+            ctx.stroke();
+        }
+
+        // Tier 3: 100cm (1m) major lines
+        ctx.strokeStyle = COLOR_GRID_MAJOR;
+        ctx.beginPath();
+        for (let xCm = 100; xCm < room.width; xCm += 100) {
+            const x = snapHalf(offsetX + xCm * scale);
+            ctx.moveTo(x, offsetY);
+            ctx.lineTo(x, offsetY + roomPxH);
+        }
+        for (let yCm = 100; yCm < room.height; yCm += 100) {
+            const y = snapHalf(offsetY + yCm * scale);
+            ctx.moveTo(offsetX, y);
+            ctx.lineTo(offsetX + roomPxW, y);
         }
         ctx.stroke();
 
-        // Total dimension callouts on top & right edges
-        ctx.font = `600 10.5px ${FONT_FAMILY}`;
-        ctx.fillStyle = '#374151';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(`${room.width} cm`, offsetX + roomPxW / 2, offsetY - 24);
+        ctx.restore();
+    }
+
+    _drawExteriorWalls(ctx, m) {
+        const x = Math.round(m.offsetX);
+        const y = Math.round(m.offsetY);
+        const w = Math.round(m.roomPxW);
+        const h = Math.round(m.roomPxH);
+        const t = WALL_THICKNESS;
 
         ctx.save();
-        ctx.translate(offsetX + roomPxW + 18, offsetY + roomPxH / 2);
-        ctx.rotate(Math.PI / 2);
+
+        // Solid 7px exterior shell with seamless mitered corners strictly outside room bounds
+        ctx.beginPath();
+        ctx.rect(x - t, y - t, w + t * 2, h + t * 2);
+        ctx.rect(x, y, w, h);
+        ctx.fillStyle = COLOR_WALL_SHELL;
+        ctx.fill('evenodd');
+
+        // Subtle outer drafting hairline
+        ctx.strokeStyle = COLOR_WALL_OUTER;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - t + 0.5, y - t + 0.5, w + t * 2 - 1, h + t * 2 - 1);
+
+        // Crisp 1px inner finish stroke aligned strictly to exterior side of room perimeter
+        // Stroke centered at (x - 0.5, y - 0.5) covers [x - 1, x) and [x + w, x + w + 1)
+        ctx.strokeStyle = COLOR_WALL_INNER;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+
+        ctx.restore();
+    }
+
+    _drawRulers(ctx, m, room, { selectedItem = null, cursorCm = null } = {}) {
+        const { offsetX, offsetY, roomPxW, roomPxH, scale } = m;
+        const step = chooseRulerStep(scale);
+        const halfStep = step / 2;
+        const drawHalfTicks = halfStep * scale >= 12;
+
+        const topBase = Math.round(offsetY - WALL_THICKNESS - 1);
+        const leftBase = Math.round(offsetX - WALL_THICKNESS - 1);
+
+        ctx.save();
+
+        // Selected item X/Y span highlight bands
+        if (selectedItem) {
+            const b = getFurnitureBounds(selectedItem);
+            const sx1 = offsetX + b.left * scale;
+            const sx2 = offsetX + b.right * scale;
+            const sy1 = offsetY + b.top * scale;
+            const sy2 = offsetY + b.bottom * scale;
+
+            ctx.fillStyle = COLOR_COBALT_SOFT;
+            ctx.fillRect(sx1, topBase - 6, Math.max(1, sx2 - sx1), 6);
+            ctx.fillRect(leftBase - 6, sy1, 6, Math.max(1, sy2 - sy1));
+
+            ctx.strokeStyle = COLOR_COBALT;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(snapHalf(sx1), topBase - 7);
+            ctx.lineTo(snapHalf(sx1), topBase);
+            ctx.moveTo(snapHalf(sx2), topBase - 7);
+            ctx.lineTo(snapHalf(sx2), topBase);
+            ctx.moveTo(leftBase - 7, snapHalf(sy1));
+            ctx.lineTo(leftBase, snapHalf(sy1));
+            ctx.moveTo(leftBase - 7, snapHalf(sy2));
+            ctx.lineTo(leftBase, snapHalf(sy2));
+            ctx.stroke();
+        }
+
+        // Ticks & numeric labels (strictly LTR)
+        ctx.direction = 'ltr';
+        ctx.font = `500 10px ${FONT_FAMILY}`;
+        ctx.fillStyle = COLOR_RULER_TEXT;
+        ctx.strokeStyle = COLOR_RULER_TICK;
+        ctx.lineWidth = 1;
+
+        ctx.beginPath();
+
+        // Top horizontal ruler
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        ctx.fillText(`${room.height} cm`, 0, 0);
-        ctx.restore();
+        let lastMajorX = 0;
+        for (let xCm = 0; xCm <= room.width; xCm += step) {
+            const x = snapHalf(offsetX + xCm * scale);
+            ctx.moveTo(x, topBase - 6);
+            ctx.lineTo(x, topBase);
+            ctx.fillText(String(xCm), Math.round(offsetX + xCm * scale), topBase - 8);
+            lastMajorX = xCm;
 
+            if (drawHalfTicks && xCm + halfStep < room.width) {
+                const hx = snapHalf(offsetX + (xCm + halfStep) * scale);
+                ctx.moveTo(hx, topBase - 3.5);
+                ctx.lineTo(hx, topBase);
+            }
+        }
+        if (room.width % step !== 0) {
+            const x = snapHalf(offsetX + roomPxW);
+            ctx.moveTo(x, topBase - 6);
+            ctx.lineTo(x, topBase);
+            if ((room.width - lastMajorX) * scale >= 28) {
+                ctx.fillText(String(room.width), Math.round(offsetX + roomPxW), topBase - 8);
+            }
+        }
+
+        // Left vertical ruler (skip duplicate 0 near corner)
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        let lastMajorY = 0;
+        for (let yCm = 0; yCm <= room.height; yCm += step) {
+            const y = snapHalf(offsetY + yCm * scale);
+            ctx.moveTo(leftBase - 6, y);
+            ctx.lineTo(leftBase, y);
+            if (yCm > 0) {
+                ctx.fillText(String(yCm), leftBase - 8, Math.round(offsetY + yCm * scale));
+            }
+            lastMajorY = yCm;
+
+            if (drawHalfTicks && yCm + halfStep < room.height) {
+                const hy = snapHalf(offsetY + (yCm + halfStep) * scale);
+                ctx.moveTo(leftBase - 3.5, hy);
+                ctx.lineTo(leftBase, hy);
+            }
+        }
+        if (room.height % step !== 0) {
+            const y = snapHalf(offsetY + roomPxH);
+            ctx.moveTo(leftBase - 6, y);
+            ctx.lineTo(leftBase, y);
+            if ((room.height - lastMajorY) * scale >= 28) {
+                ctx.fillText(String(room.height), leftBase - 8, Math.round(offsetY + roomPxH));
+            }
+        }
+
+        ctx.stroke();
+
+        // Live cursor projection ticks on top & left rulers
+        if (
+            cursorCm &&
+            Number.isFinite(cursorCm.x) &&
+            Number.isFinite(cursorCm.y) &&
+            cursorCm.x >= 0 &&
+            cursorCm.x <= room.width &&
+            cursorCm.y >= 0 &&
+            cursorCm.y <= room.height
+        ) {
+            const cx = offsetX + cursorCm.x * scale;
+            const cy = offsetY + cursorCm.y * scale;
+            ctx.fillStyle = COLOR_RED;
+            ctx.strokeStyle = COLOR_RED;
+            ctx.lineWidth = 1.2;
+
+            // Top downward triangle + tick
+            ctx.beginPath();
+            ctx.moveTo(cx, topBase - 1);
+            ctx.lineTo(cx - 3.5, topBase - 6);
+            ctx.lineTo(cx + 3.5, topBase - 6);
+            ctx.closePath();
+            ctx.fill();
+
+            // Left rightward triangle + tick
+            ctx.beginPath();
+            ctx.moveTo(leftBase - 1, cy);
+            ctx.lineTo(leftBase - 6, cy - 3.5);
+            ctx.lineTo(leftBase - 6, cy + 3.5);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        // Top & Right total dimension callouts in Hebrew (ס"מ) with witness ticks
+        this._drawTotalCalloutTop(ctx, m, room.width, topBase);
+        this._drawTotalCalloutRight(ctx, m, room.height);
+
+        ctx.restore();
+    }
+
+    _drawTotalCalloutTop(ctx, m, widthCm, topBase) {
+        const { offsetX, roomPxW } = m;
+        const dimY = snapHalf(Math.max(10, topBase - 27));
+        const label = `${ltrIsolate(widthCm)} ס"מ`;
+
+        ctx.save();
+        ctx.direction = 'rtl';
+        ctx.font = `600 10.5px ${FONT_FAMILY}`;
+        const textW = ctx.measureText(label).width;
+        const cx = offsetX + roomPxW / 2;
+        const gapHalf = textW / 2 + 7;
+
+        ctx.strokeStyle = '#9AA5B1';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        // End witness ticks
+        const xLeft = snapHalf(offsetX);
+        const xRight = snapHalf(offsetX + roomPxW);
+        ctx.moveTo(xLeft, dimY - 3.5);
+        ctx.lineTo(xLeft, dimY + 3.5);
+        ctx.moveTo(xRight, dimY - 3.5);
+        ctx.lineTo(xRight, dimY + 3.5);
+        // Dimension line broken cleanly around label when wide enough
+        if (roomPxW > textW + 24) {
+            ctx.moveTo(xLeft, dimY);
+            ctx.lineTo(cx - gapHalf, dimY);
+            ctx.moveTo(cx + gapHalf, dimY);
+            ctx.lineTo(xRight, dimY);
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = COLOR_RULER_CALLOUT;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, cx, dimY);
+        ctx.restore();
+    }
+
+    _drawTotalCalloutRight(ctx, m, heightCm) {
+        const { offsetX, offsetY, roomPxW, roomPxH } = m;
+        const dimX = snapHalf(offsetX + roomPxW + WALL_THICKNESS + 16);
+        const label = `${ltrIsolate(heightCm)} ס"מ`;
+
+        ctx.save();
+        ctx.direction = 'rtl';
+        ctx.font = `600 10.5px ${FONT_FAMILY}`;
+        const textW = ctx.measureText(label).width;
+        const cy = offsetY + roomPxH / 2;
+        const gapHalf = textW / 2 + 7;
+
+        ctx.strokeStyle = '#9AA5B1';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const yTop = snapHalf(offsetY);
+        const yBot = snapHalf(offsetY + roomPxH);
+        ctx.moveTo(dimX - 3.5, yTop);
+        ctx.lineTo(dimX + 3.5, yTop);
+        ctx.moveTo(dimX - 3.5, yBot);
+        ctx.lineTo(dimX + 3.5, yBot);
+        if (roomPxH > textW + 24) {
+            ctx.moveTo(dimX, yTop);
+            ctx.lineTo(dimX, cy - gapHalf);
+            ctx.moveTo(dimX, cy + gapHalf);
+            ctx.lineTo(dimX, yBot);
+        }
+        ctx.stroke();
+
+        ctx.translate(dimX, cy);
+        ctx.rotate(Math.PI / 2);
+        ctx.fillStyle = COLOR_RULER_CALLOUT;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, 0);
         ctx.restore();
     }
 
@@ -353,27 +788,44 @@ export class RoomRenderer {
         const h = eff.height * m.scale;
 
         ctx.save();
-        ctx.globalAlpha = 0.22;
-        ctx.fillStyle = '#94A3B8';
-        ctx.fillRect(x, y, w, h);
+        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        ctx.fillStyle = COLOR_REF_FILL;
+        ctx.fill();
 
-        ctx.globalAlpha = 0.65;
-        ctx.strokeStyle = '#64748B';
+        ctx.strokeStyle = COLOR_REF_STROKE;
         ctx.lineWidth = 1.2;
         ctx.setLineDash([5, 4]);
-        ctx.strokeRect(x, y, w, h);
+        ctx.stroke();
         ctx.setLineDash([]);
 
-        if (w >= 32 && h >= 18) {
+        // Crisp readable label without alpha washout
+        const isTallNarrow = h > w * 1.8 && h >= 56 && w >= 18;
+        if (isTallNarrow) {
+            ctx.save();
             ctx.beginPath();
-            ctx.rect(x + 2, y + 2, w - 4, h - 4);
+            ctx.rect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
+            ctx.clip();
+            ctx.translate(x + w / 2, y + h / 2);
+            ctx.rotate(-Math.PI / 2);
+            ctx.direction = 'rtl';
+            ctx.fillStyle = COLOR_REF_TEXT;
+            ctx.font = `500 ${Math.max(9, Math.min(11, Math.floor(w * 0.44)))}px ${FONT_FAMILY}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(truncateText(ctx, item.name, h - 10), 0, 0);
+            ctx.restore();
+        } else if (w >= 32 && h >= 18) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
             ctx.clip();
             ctx.direction = 'rtl';
-            ctx.fillStyle = '#475569';
-            ctx.font = `500 ${Math.max(9, Math.min(11, Math.floor(h * 0.35)))}px ${FONT_FAMILY}`;
+            ctx.fillStyle = COLOR_REF_TEXT;
+            ctx.font = `500 ${Math.max(9, Math.min(11, Math.floor(h * 0.34)))}px ${FONT_FAMILY}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(truncateText(ctx, item.name, w - 8), x + w / 2, y + h / 2);
+            ctx.restore();
         }
         ctx.restore();
     }
@@ -384,34 +836,36 @@ export class RoomRenderer {
         const y = m.offsetY + item.y * m.scale;
         const w = eff.width * m.scale;
         const h = eff.height * m.scale;
-        const fill = item.color || '#C9D6DF';
+        const fill = item.color || '#CFDCE6';
         const textColor = getContrastTextColor(fill);
 
         ctx.save();
 
-        // Elevation shadow for selected or hovered item
+        // Subtle elevation shadow for hovered item on screen
         if (isSelected) {
-            ctx.shadowColor = 'rgba(29, 91, 121, 0.26)';
+            ctx.shadowColor = 'rgba(15, 76, 129, 0.22)';
             ctx.shadowBlur = 12;
             ctx.shadowOffsetY = 3;
         } else if (isHovered && mode === 'select') {
-            ctx.shadowColor = 'rgba(30, 36, 43, 0.14)';
+            ctx.shadowColor = 'rgba(17, 22, 28, 0.14)';
             ctx.shadowBlur = 8;
             ctx.shadowOffsetY = 2;
         }
 
         // Main body fill
+        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
         ctx.fillStyle = fill;
-        drawRoundedRect(ctx, x, y, w, h, 3);
         ctx.fill();
         ctx.shadowColor = 'transparent';
 
-        // Fixed item hatch overlay + double inner border
+        // Clipped interior drafting details (hatch, architectural shape linework, orientation tick)
+        ctx.save();
+        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
+        ctx.clip();
+
+        // Fixed item diagonal hatch + inner frame
         if (item.isFixed) {
-            ctx.save();
-            drawRoundedRect(ctx, x, y, w, h, 3);
-            ctx.clip();
-            ctx.strokeStyle = textColor === '#FFFFFF' ? 'rgba(255,255,255,0.16)' : 'rgba(30,36,43,0.11)';
+            ctx.strokeStyle = textColor === '#FFFFFF' ? 'rgba(255,255,255,0.16)' : 'rgba(17,22,28,0.09)';
             ctx.lineWidth = 1;
             const hatchStep = 9;
             ctx.beginPath();
@@ -420,30 +874,34 @@ export class RoomRenderer {
                 ctx.lineTo(x + d - h, y + h);
             }
             ctx.stroke();
-            ctx.restore();
 
-            if (w > 12 && h > 12) {
-                ctx.strokeStyle = textColor === '#FFFFFF' ? 'rgba(255,255,255,0.45)' : 'rgba(30,36,43,0.32)';
+            if (w > 12 && h > 12 && item.shape !== 'column') {
+                ctx.strokeStyle = textColor === '#FFFFFF' ? 'rgba(255,255,255,0.36)' : 'rgba(17,22,28,0.22)';
                 ctx.lineWidth = 1;
                 ctx.strokeRect(x + 3.5, y + 3.5, w - 7, h - 7);
             }
         }
 
+        // Rotated local-space architectural linework + directional front-edge indicator
+        this._drawArchitecturalShape(ctx, item, x + w / 2, y + h / 2, m.scale, textColor);
+
+        ctx.restore(); // end shape clip
+
         // Perimeter border
+        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
         if (isMeasureTarget) {
-            ctx.strokeStyle = '#C86D51';
-            ctx.lineWidth = 2.6;
-        } else if (isSelected) {
-            ctx.strokeStyle = '#1D5B79';
-            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = COLOR_RED;
+            ctx.lineWidth = 2.4;
         } else if (isHovered && mode === 'measure') {
-            ctx.strokeStyle = '#C86D51';
+            ctx.strokeStyle = COLOR_RED;
             ctx.lineWidth = 2;
+        } else if (isSelected && !item.isFixed) {
+            ctx.strokeStyle = COLOR_COBALT;
+            ctx.lineWidth = 1.6;
         } else {
-            ctx.strokeStyle = item.isFixed ? '#5C3A21' : '#475569';
-            ctx.lineWidth = item.isFixed ? 1.8 : 1.2;
+            ctx.strokeStyle = item.isFixed ? COLOR_LOCKED_OUTLINE : COLOR_ITEM_BORDER;
+            ctx.lineWidth = item.isFixed ? 1.5 : 1.1;
         }
-        drawRoundedRect(ctx, x, y, w, h, 3);
         ctx.stroke();
 
         // Clipped label & dimensions
@@ -452,18 +910,49 @@ export class RoomRenderer {
         ctx.rect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
         ctx.clip();
 
-        if (w >= 26 && h >= 18) {
-            const nameFontSize = Math.max(9.5, Math.min(13, Math.floor(Math.min(w * 0.16, h * 0.34))));
-            const showDims = h >= 36 && w >= 52;
-            const labelY = showDims ? y + h / 2 - 6 : y + h / 2;
+        const hasCornerLock = item.isFixed && w >= 24 && h >= 22;
+        const isTallNarrow = h > w * 1.8 && h >= 56 && w >= 18;
+
+        if (isTallNarrow) {
+            ctx.save();
+            ctx.translate(x + w / 2, y + h / 2);
+            ctx.rotate(-Math.PI / 2);
+
+            const availLen = h - (hasCornerLock ? 28 : 10);
+            const nameFontSize = Math.max(9, Math.min(12, Math.floor(w * 0.42)));
+            const showDims = w >= 34 && h >= 82;
+            const nameY = showDims ? -5.5 : 0;
 
             ctx.direction = 'rtl';
             ctx.fillStyle = textColor;
             ctx.font = `${item.isFixed ? '700' : '600'} ${nameFontSize}px ${FONT_FAMILY}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            const displayName = truncateText(ctx, item.name, w - (item.isFixed ? 24 : 10));
-            ctx.fillText(displayName, x + w / 2, labelY);
+            const offsetShift = hasCornerLock ? -6 : 0;
+            ctx.fillText(truncateText(ctx, item.name, availLen), offsetShift, nameY);
+
+            if (showDims) {
+                ctx.direction = 'ltr';
+                ctx.globalAlpha = 0.78;
+                ctx.font = `500 ${Math.max(8.5, nameFontSize - 2)}px ${FONT_FAMILY}`;
+                const rotTag = item.rotation ? ` · ${item.rotation}°` : '';
+                ctx.fillText(truncateText(ctx, `${eff.width}×${eff.height}${rotTag}`, availLen), offsetShift, 6.5);
+                ctx.globalAlpha = 1;
+            }
+            ctx.restore();
+        } else if (w >= 26 && h >= 18) {
+            const nameFontSize = Math.max(9.5, Math.min(13, Math.floor(Math.min(w * 0.16, h * 0.34))));
+            const showDims = h >= 38 && w >= 52;
+            const labelY = showDims ? y + h / 2 - 6 : y + h / 2;
+            const horizPad = hasCornerLock && !showDims ? 36 : (hasCornerLock ? 26 : 10);
+            const labelCx = hasCornerLock && !showDims ? x + (w - 18) / 2 : x + w / 2;
+
+            ctx.direction = 'rtl';
+            ctx.fillStyle = textColor;
+            ctx.font = `${item.isFixed ? '700' : '600'} ${nameFontSize}px ${FONT_FAMILY}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(truncateText(ctx, item.name, w - horizPad), labelCx, labelY);
 
             if (showDims) {
                 ctx.direction = 'ltr';
@@ -476,23 +965,318 @@ export class RoomRenderer {
             }
         }
 
-        // Lock indicator badge for fixed furniture
-        if (item.isFixed && w >= 20 && h >= 20) {
-            ctx.direction = 'ltr';
-            ctx.font = '10px Arial';
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'top';
-            ctx.fillText('🔒', x + 5, y + 4);
+        // Vector padlock corner badge for fixed furniture (zero emoji)
+        if (hasCornerLock) {
+            drawLockBadge(ctx, x + w - 10.5, y + 10.5);
         }
 
         ctx.restore();
         ctx.restore();
     }
 
+    _drawArchitecturalShape(ctx, item, cx, cy, scale, textColor) {
+        const lw = item.width * scale;
+        const lh = item.height * scale;
+        if (lw < 10 || lh < 8) return;
+
+        const rotDeg = normalizeRot(item.rotation);
+        const isLightInk = textColor === '#FFFFFF';
+        const lineInk = isLightInk ? 'rgba(255, 255, 255, 0.44)' : 'rgba(17, 22, 28, 0.28)';
+        const strongInk = isLightInk ? 'rgba(255, 255, 255, 0.62)' : 'rgba(17, 22, 28, 0.44)';
+        const softFill = isLightInk ? 'rgba(255, 255, 255, 0.14)' : 'rgba(17, 22, 28, 0.08)';
+
+        const x0 = -lw / 2;
+        const y0 = -lh / 2;
+        const shape = item.shape || '';
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate((rotDeg * Math.PI) / 180);
+        ctx.strokeStyle = lineInk;
+        ctx.fillStyle = softFill;
+        ctx.lineWidth = 1;
+
+        if (shape === 'sofa') {
+            const backH = Math.max(4, Math.min(lh * 0.26, 15));
+            const armW = Math.max(4, Math.min(lw * 0.11, 11));
+            // Backrest
+            ctx.fillRect(x0, y0, lw, backH);
+            ctx.strokeRect(x0 + 0.5, y0 + 0.5, lw - 1, backH);
+            // Side armrests
+            ctx.fillRect(x0, y0 + backH, armW, lh - backH);
+            ctx.fillRect(x0 + lw - armW, y0 + backH, armW, lh - backH);
+            ctx.strokeRect(x0 + 0.5, y0 + backH, armW, lh - backH - 0.5);
+            ctx.strokeRect(x0 + lw - armW - 0.5, y0 + backH, armW, lh - backH - 0.5);
+            // Cushion dividers
+            const seatW = lw - armW * 2;
+            if (seatW >= 24) {
+                const count = lw >= 95 ? 3 : 2;
+                ctx.beginPath();
+                for (let i = 1; i < count; i++) {
+                    const dx = x0 + armW + (seatW * i) / count;
+                    ctx.moveTo(dx, y0 + backH + 1);
+                    ctx.lineTo(dx, y0 + lh - 1);
+                }
+                ctx.stroke();
+            }
+        } else if (shape === 'armchair') {
+            const backH = Math.max(4, Math.min(lh * 0.26, 13));
+            const armW = Math.max(4, Math.min(lw * 0.17, 10));
+            ctx.fillRect(x0, y0, lw, backH);
+            ctx.strokeRect(x0 + 0.5, y0 + 0.5, lw - 1, backH);
+            ctx.fillRect(x0, y0 + backH, armW, lh - backH);
+            ctx.fillRect(x0 + lw - armW, y0 + backH, armW, lh - backH);
+            ctx.strokeRect(x0 + 0.5, y0 + backH, armW, lh - backH - 0.5);
+            ctx.strokeRect(x0 + lw - armW - 0.5, y0 + backH, armW, lh - backH - 0.5);
+        } else if (shape === 'bed-double' || shape === 'bed-single') {
+            const headH = Math.max(3, Math.min(lh * 0.08, 7));
+            ctx.fillStyle = strongInk;
+            ctx.fillRect(x0, y0, lw, headH);
+            // Pillows
+            const pillowCount = shape === 'bed-double' ? 2 : 1;
+            const pGap = Math.max(4, lw * 0.07);
+            const pPadX = Math.max(5, lw * 0.08);
+            const pW = (lw - pPadX * 2 - pGap * (pillowCount - 1)) / pillowCount;
+            const pH = Math.max(6, Math.min(lh * 0.17, 22));
+            const pY = y0 + headH + Math.max(3, lh * 0.04);
+            if (pW >= 8 && pH >= 6 && pY + pH < y0 + lh * 0.45) {
+                ctx.fillStyle = isLightInk ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.68)';
+                for (let i = 0; i < pillowCount; i++) {
+                    const pX = x0 + pPadX + i * (pW + pGap);
+                    drawRoundedRect(ctx, pX, pY, pW, pH, 2.5);
+                    ctx.fill();
+                    ctx.strokeStyle = lineInk;
+                    ctx.stroke();
+                }
+            }
+            // Blanket fold line + turned-down cuff
+            const foldY = y0 + Math.max(headH + pH + 7, lh * 0.36);
+            if (foldY < y0 + lh - 6) {
+                ctx.strokeStyle = strongInk;
+                ctx.beginPath();
+                ctx.moveTo(x0 + 1, foldY);
+                ctx.lineTo(x0 + lw - 1, foldY);
+                ctx.stroke();
+                const cuffY = foldY + Math.min(7, lh * 0.06);
+                if (cuffY < y0 + lh - 3) {
+                    ctx.strokeStyle = lineInk;
+                    ctx.beginPath();
+                    ctx.moveTo(x0 + 1, cuffY);
+                    ctx.lineTo(x0 + lw - 1, cuffY);
+                    ctx.stroke();
+                }
+            }
+        } else if (shape === 'desk') {
+            const band = Math.max(4, Math.min(lh * 0.22, 11));
+            ctx.beginPath();
+            ctx.moveTo(x0 + 1, y0 + lh - band);
+            ctx.lineTo(x0 + lw - 1, y0 + lh - band);
+            ctx.stroke();
+            if (lw >= 28) {
+                const pullW = Math.min(18, lw * 0.2);
+                ctx.beginPath();
+                ctx.moveTo(-pullW / 2, y0 + lh - band / 2);
+                ctx.lineTo(pullW / 2, y0 + lh - band / 2);
+                ctx.stroke();
+            }
+        } else if (shape === 'wardrobe') {
+            const railY = y0 + lh - Math.max(4, Math.min(lh * 0.14, 7));
+            ctx.beginPath();
+            // Sliding door rail double line
+            ctx.moveTo(x0 + 2, railY);
+            ctx.lineTo(x0 + lw - 2, railY);
+            ctx.moveTo(x0 + 2, railY - 2.5);
+            ctx.lineTo(x0 + lw - 2, railY - 2.5);
+            // Center vertical divider
+            ctx.moveTo(0, y0 + 2);
+            ctx.lineTo(0, railY - 2.5);
+            ctx.stroke();
+        } else if (shape === 'door') {
+            const leafThick = Math.max(2.5, Math.min(5.5, lw * 0.09));
+            const r = Math.max(4, Math.min(lw, lh) - 3);
+            const hingeX = x0 + 2;
+            const hingeY = y0 + 2;
+            // Solid door leaf along left edge
+            ctx.fillStyle = strongInk;
+            ctx.fillRect(hingeX, hingeY, leafThick, r);
+            // Dashed 90-degree quarter-circle swing arc across rect
+            ctx.strokeStyle = strongInk;
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.arc(hingeX, hingeY, r, 0, Math.PI / 2, false);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            // Hinge pivot dot
+            ctx.beginPath();
+            ctx.arc(hingeX + leafThick / 2, hingeY + 1, 1.5, 0, Math.PI * 2);
+            ctx.fill();
+        } else if (shape === 'window') {
+            const g1 = -lh * 0.17;
+            const g2 = lh * 0.17;
+            ctx.strokeStyle = strongInk;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x0 + 2, g1);
+            ctx.lineTo(x0 + lw - 2, g1);
+            ctx.moveTo(x0 + 2, g2);
+            ctx.lineTo(x0 + lw - 2, g2);
+            // Jamb ticks
+            ctx.moveTo(x0 + 3, y0 + 1);
+            ctx.lineTo(x0 + 3, y0 + lh - 1);
+            ctx.moveTo(x0 + lw - 3, y0 + 1);
+            ctx.lineTo(x0 + lw - 3, y0 + lh - 1);
+            ctx.stroke();
+        } else if (shape === 'column') {
+            ctx.strokeStyle = strongInk;
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.moveTo(x0 + 1, y0 + 1);
+            ctx.lineTo(x0 + lw - 1, y0 + lh - 1);
+            ctx.moveTo(x0 + lw - 1, y0 + 1);
+            ctx.lineTo(x0 + 1, y0 + lh - 1);
+            ctx.stroke();
+        } else if (shape === 'rug') {
+            const inset = Math.min(6, lw * 0.12, lh * 0.12);
+            ctx.strokeStyle = lineInk;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(x0 + inset, y0 + inset, Math.max(2, lw - inset * 2), Math.max(2, lh - inset * 2));
+            if (lw >= 52 && lh >= 52) {
+                const inset2 = inset + 4.5;
+                ctx.setLineDash([]);
+                ctx.strokeStyle = isLightInk ? 'rgba(255,255,255,0.22)' : 'rgba(17,22,28,0.14)';
+                ctx.strokeRect(x0 + inset2, y0 + inset2, lw - inset2 * 2, lh - inset2 * 2);
+            }
+            ctx.setLineDash([]);
+        }
+
+        // Subtle directional front-edge tick/indicator so 0°/90°/180°/270° is unmistakable
+        if (
+            lw >= 16 &&
+            lh >= 12 &&
+            shape !== 'column' &&
+            shape !== 'rug' &&
+            shape !== 'door' &&
+            shape !== 'window'
+        ) {
+            const tickW = Math.min(12, lw * 0.24);
+            ctx.fillStyle = strongInk;
+            ctx.beginPath();
+            ctx.moveTo(-tickW / 2, y0 + lh);
+            ctx.lineTo(tickW / 2, y0 + lh);
+            ctx.lineTo(tickW / 2 - 2, y0 + lh - 2.6);
+            ctx.lineTo(-tickW / 2 + 2, y0 + lh - 2.6);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+
+    _drawSelectionChrome(ctx, item, m, { isResizing = false } = {}) {
+        const geom = this._getSelectionGeometry(item, m);
+        const { x, y, w, h, eff, handles, rotate } = geom;
+
+        ctx.save();
+
+        if (item.isFixed) {
+            // Subtle dashed outline for locked selected item — NO resize/rotate handles
+            ctx.strokeStyle = COLOR_LOCKED_OUTLINE;
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([5, 3]);
+            drawRoundedRect(ctx, x - 2, y - 2, w + 4, h + 4, CAD_TAG_RADIUS + 1);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            if (w < 24 || h < 22) {
+                drawLockBadge(ctx, x + w / 2, Math.max(12, y - 12));
+            }
+            ctx.restore();
+            return;
+        }
+
+        // Crisp cobalt selection ring
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.8;
+        drawRoundedRect(ctx, x - 0.5, y - 0.5, w + 1, h + 1, CAD_TAG_RADIUS);
+        ctx.stroke();
+
+        // Rotate tether line + knob
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(rotate.anchorX, rotate.anchorY);
+        ctx.lineTo(rotate.x, rotate.y + ROTATE_KNOB_RADIUS);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(rotate.x, rotate.y, ROTATE_KNOB_RADIUS, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // Minimal geometric rotation arc arrow inside knob
+        ctx.beginPath();
+        ctx.arc(rotate.x, rotate.y, 3.6, -Math.PI * 0.75, Math.PI * 0.65, false);
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+        const ax = rotate.x + Math.cos(Math.PI * 0.65) * 3.6;
+        const ay = rotate.y + Math.sin(Math.PI * 0.65) * 3.6;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax + 2.4, ay - 0.6);
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax - 0.4, ay - 2.6);
+        ctx.stroke();
+
+        // 7x7px white square resize handles with cobalt border
+        const half = HANDLE_SIZE / 2;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = COLOR_COBALT;
+        ctx.lineWidth = 1.5;
+        for (const hd of handles) {
+            const hx = Math.round(hd.x - half) + 0.5;
+            const hy = Math.round(hd.y - half) + 0.5;
+            ctx.fillRect(hx, hy, HANDLE_SIZE - 1, HANDLE_SIZE - 1);
+            ctx.strokeRect(hx, hy, HANDLE_SIZE - 1, HANDLE_SIZE - 1);
+        }
+
+        // Live floating W × H ס"מ dimension tag while resizing
+        if (isResizing) {
+            const label = `${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ`;
+            const preferBelow = y + h + 30 <= m.cssHeight;
+            const tagY = preferBelow ? y + h + 18 : Math.max(14, y - 34);
+            this._drawBadge(ctx, x + w / 2, tagY, label, COLOR_COBALT, '#FFFFFF', '#0A355C', 10.5);
+        }
+
+        ctx.restore();
+    }
+
+    _drawSmallItemHoverCallout(ctx, item, m) {
+        const eff = getEffectiveSize(item);
+        const x = m.offsetX + item.x * m.scale;
+        const y = m.offsetY + item.y * m.scale;
+        const w = eff.width * m.scale;
+        const label = `${item.name} · ${ltrIsolate(`${eff.width}×${eff.height}`)} ס"מ`;
+
+        ctx.save();
+        ctx.direction = 'rtl';
+        ctx.font = `600 10.5px ${FONT_FAMILY}`;
+        const approxW = ctx.measureText(label).width + 16;
+        const cx = Math.max(approxW / 2 + 6, Math.min(m.cssWidth - approxW / 2 - 6, x + w / 2));
+        const cy = y > 30 ? y - 16 : y + eff.height * m.scale + 18;
+        ctx.restore();
+
+        this._drawBadge(ctx, cx, cy, label, '#11161C', '#FFFFFF', '#2B343E', 10.5);
+    }
+
     _drawWallDistances(ctx, item, room, m) {
         const b = getFurnitureBounds(item);
         const d = computeWallDistances(item, room);
-        const { offsetX, offsetY, scale, roomPxW, roomPxH } = m;
+        const { offsetX, offsetY, scale, roomPxW, roomPxH, cssWidth, cssHeight } = m;
 
         const leftPx = offsetX + b.left * scale;
         const rightPx = offsetX + b.right * scale;
@@ -502,39 +1286,85 @@ export class RoomRenderer {
         const cyPx = offsetY + b.cy * scale;
 
         ctx.save();
-        ctx.strokeStyle = 'rgba(29, 91, 121, 0.52)';
+        ctx.strokeStyle = COLOR_COBALT_HAIRLINE;
         ctx.lineWidth = 1;
-        ctx.setLineDash([3, 3]);
 
-        const lines = [];
+        const segments = [];
         if (d.left >= 1) {
-            lines.push({ x1: offsetX, y1: cyPx, x2: leftPx, y2: cyPx, label: formatCm(d.left) });
+            segments.push({ side: 'left', x1: offsetX, y1: cyPx, x2: leftPx, y2: cyPx, label: formatCm(d.left) });
         }
         if (d.right >= 1) {
-            lines.push({ x1: rightPx, y1: cyPx, x2: offsetX + roomPxW, y2: cyPx, label: formatCm(d.right) });
+            segments.push({ side: 'right', x1: rightPx, y1: cyPx, x2: offsetX + roomPxW, y2: cyPx, label: formatCm(d.right) });
         }
         if (d.top >= 1) {
-            lines.push({ x1: cxPx, y1: offsetY, x2: cxPx, y2: topPx, label: formatCm(d.top) });
+            segments.push({ side: 'top', x1: cxPx, y1: offsetY, x2: cxPx, y2: topPx, label: formatCm(d.top) });
         }
         if (d.bottom >= 1) {
-            lines.push({ x1: cxPx, y1: bottomPx, x2: cxPx, y2: offsetY + roomPxH, label: formatCm(d.bottom) });
+            segments.push({ side: 'bottom', x1: cxPx, y1: bottomPx, x2: cxPx, y2: offsetY + roomPxH, label: formatCm(d.bottom) });
         }
 
+        // Dashed blueprint hairlines
+        ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        for (const l of lines) {
-            ctx.moveTo(l.x1, l.y1);
-            ctx.lineTo(l.x2, l.y2);
+        for (const s of segments) {
+            if (s.side === 'left' || s.side === 'right') {
+                const y = snapHalf(s.y1);
+                ctx.moveTo(s.x1, y);
+                ctx.lineTo(s.x2, y);
+            } else {
+                const x = snapHalf(s.x1);
+                ctx.moveTo(x, s.y1);
+                ctx.lineTo(x, s.y2);
+            }
         }
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Draw compact clearance badges only when segment is long enough
-        for (const l of lines) {
-            const len = Math.hypot(l.x2 - l.x1, l.y2 - l.y1);
-            if (len < 34) continue;
-            const mx = (l.x1 + l.x2) / 2;
-            const my = (l.y1 + l.y2) / 2;
-            this._drawBadge(ctx, mx, my, l.label, '#FFFFFF', '#1D5B79', 'rgba(29, 91, 121, 0.25)', 10);
+        // Subtle perpendicular endpoint ticks
+        ctx.beginPath();
+        for (const s of segments) {
+            if (s.side === 'left' || s.side === 'right') {
+                ctx.moveTo(snapHalf(s.x1), s.y1 - 3);
+                ctx.lineTo(snapHalf(s.x1), s.y1 + 3);
+                ctx.moveTo(snapHalf(s.x2), s.y2 - 3);
+                ctx.lineTo(snapHalf(s.x2), s.y2 + 3);
+            } else {
+                ctx.moveTo(s.x1 - 3, snapHalf(s.y1));
+                ctx.lineTo(s.x1 + 3, snapHalf(s.y1));
+                ctx.moveTo(s.x2 - 3, snapHalf(s.y2));
+                ctx.lineTo(s.x2 + 3, snapHalf(s.y2));
+            }
+        }
+        ctx.stroke();
+
+        // Compact badges — NEVER suppress tight clearances; use leader offset when < 34px
+        for (const s of segments) {
+            const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+            const mx = (s.x1 + s.x2) / 2;
+            const my = (s.y1 + s.y2) / 2;
+
+            if (len >= 34) {
+                this._drawBadge(ctx, mx, my, s.label, '#FFFFFF', COLOR_COBALT, COLOR_COBALT_BORDER, 9.5);
+            } else {
+                let bx = mx;
+                let by = my;
+                if (s.side === 'left' || s.side === 'right') {
+                    const offsetDir = my + 24 < cssHeight ? 1 : -1;
+                    by = my + offsetDir * 19;
+                    bx = Math.max(offsetX + 26, Math.min(offsetX + roomPxW - 26, mx));
+                } else {
+                    const offsetDir = mx + 44 < cssWidth ? 1 : -1;
+                    bx = mx + offsetDir * 30;
+                    by = Math.max(offsetY + 12, Math.min(offsetY + roomPxH - 12, my));
+                }
+                ctx.strokeStyle = 'rgba(15, 76, 129, 0.40)';
+                ctx.lineWidth = 0.9;
+                ctx.beginPath();
+                ctx.moveTo(mx, my);
+                ctx.lineTo(bx, by);
+                ctx.stroke();
+                this._drawBadge(ctx, bx, by, s.label, '#FFFFFF', COLOR_COBALT, COLOR_COBALT_BORDER, 9);
+            }
         }
 
         ctx.restore();
@@ -543,17 +1373,17 @@ export class RoomRenderer {
     _drawGuides(ctx, guides, m) {
         const { offsetX, offsetY, scale } = m;
         ctx.save();
-        ctx.strokeStyle = '#C86D51';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = COLOR_RED;
+        ctx.lineWidth = 1.3;
         ctx.setLineDash([5, 4]);
         ctx.beginPath();
         for (const g of guides) {
             if (g.axis === 'x') {
-                const x = offsetX + g.posCm * scale;
+                const x = snapHalf(offsetX + g.posCm * scale);
                 ctx.moveTo(x, offsetY + g.startCm * scale);
                 ctx.lineTo(x, offsetY + g.endCm * scale);
             } else {
-                const y = offsetY + g.posCm * scale;
+                const y = snapHalf(offsetY + g.posCm * scale);
                 ctx.moveTo(offsetX + g.startCm * scale, y);
                 ctx.lineTo(offsetX + g.endCm * scale, y);
             }
@@ -562,15 +1392,16 @@ export class RoomRenderer {
         ctx.restore();
     }
 
-    _drawMeasurement(ctx, state, measurement, m) {
+    _drawMeasurePreview(ctx, state, preview, m) {
         const { offsetX, offsetY, scale } = m;
+        const fromItem = (state.furniture || []).find(f => f.id === preview.fromId);
+        if (!fromItem) return;
 
-        let x1Cm, y1Cm, x2Cm, y2Cm, label;
-        if (measurement.type === 'furniture' && measurement.firstId && measurement.secondId) {
-            const a = state.furniture.find(f => f.id === measurement.firstId);
-            const b = state.furniture.find(f => f.id === measurement.secondId);
-            if (!a || !b) return;
-            const dist = computeFurnitureDistance(a, b);
+        let x1Cm, y1Cm, x2Cm, y2Cm, label = '';
+        if (preview.toId && preview.toId !== preview.fromId) {
+            const toItem = (state.furniture || []).find(f => f.id === preview.toId);
+            if (!toItem) return;
+            const dist = computeFurnitureDistance(fromItem, toItem);
             x1Cm = dist.x1;
             y1Cm = dist.y1;
             x2Cm = dist.x2;
@@ -578,13 +1409,16 @@ export class RoomRenderer {
             label = dist.overlapping
                 ? 'חפיפה (0 ס"מ)'
                 : (dist.edgeDistance === 0 ? 'צמודים (0 ס"מ)' : formatDistanceLabel(dist.edgeDistance));
-        } else if (measurement.type === 'points' && measurement.p1 && measurement.p2) {
-            const dist = computePointDistance(measurement.p1, measurement.p2);
-            x1Cm = measurement.p1.x;
-            y1Cm = measurement.p1.y;
-            x2Cm = measurement.p2.x;
-            y2Cm = measurement.p2.y;
-            label = formatDistanceLabel(dist.distance);
+        } else if (preview.toPointCm && Number.isFinite(preview.toPointCm.x) && Number.isFinite(preview.toPointCm.y)) {
+            const p1 = getNearestPointOnBounds(getFurnitureBounds(fromItem), preview.toPointCm);
+            x1Cm = p1.x;
+            y1Cm = p1.y;
+            x2Cm = preview.toPointCm.x;
+            y2Cm = preview.toPointCm.y;
+            const dist = computePointDistance(p1, preview.toPointCm);
+            if (dist.distance >= 0.5) {
+                label = formatDistanceLabel(dist.distance);
+            }
         } else {
             return;
         }
@@ -595,9 +1429,176 @@ export class RoomRenderer {
         const y2 = offsetY + y2Cm * scale;
 
         ctx.save();
-        ctx.strokeStyle = '#C86D51';
-        ctx.fillStyle = '#C86D51';
-        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = COLOR_RED_PREVIEW;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = COLOR_RED_PREVIEW;
+        for (const [px, py] of [[x1, y1], [x2, y2]]) {
+            ctx.beginPath();
+            ctx.arc(px, py, 3, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        if (label) {
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2;
+            const { bx, by } = this._offsetBadgePerpendicular(x1, y1, x2, y2, 14, m);
+            this._drawBadge(ctx, bx, by, label, '#FFFFFF', COLOR_RED, COLOR_RED_PREVIEW, 10);
+            void mx;
+            void my;
+        }
+        ctx.restore();
+    }
+
+    _offsetBadgePerpendicular(x1, y1, x2, y2, offsetPx, m) {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+
+        let bx = mx;
+        let by = my - 18;
+        if (len > 2) {
+            let nx = -dy / len;
+            let ny = dx / len;
+            // Bias normal upward/outward for crisp horizontal readability
+            if (ny > 0.1 || (Math.abs(ny) <= 0.1 && nx < 0)) {
+                nx = -nx;
+                ny = -ny;
+            }
+            bx = mx + nx * offsetPx;
+            by = my + ny * offsetPx;
+        }
+
+        bx = Math.max(40, Math.min(m.cssWidth - 40, bx));
+        by = Math.max(14, Math.min(m.cssHeight - 14, by));
+        return { bx, by };
+    }
+
+    _drawIndexTag(ctx, item, label, m) {
+        const eff = getEffectiveSize(item);
+        const x = m.offsetX + item.x * m.scale + eff.width * m.scale - 2;
+        const y = m.offsetY + item.y * m.scale + 2;
+        const size = 16;
+
+        ctx.save();
+        drawRoundedRect(ctx, x - size, y, size, size, CAD_TAG_RADIUS);
+        ctx.fillStyle = COLOR_RED;
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.direction = 'ltr';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 10px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x - size / 2, y + size / 2 + 0.5);
+        ctx.restore();
+    }
+
+    _drawMeasurement(ctx, state, measurement, m) {
+        const { offsetX, offsetY, scale } = m;
+
+        if (measurement.type === 'furniture') {
+            const a = measurement.firstId ? (state.furniture || []).find(f => f.id === measurement.firstId) : null;
+            const b = measurement.secondId ? (state.furniture || []).find(f => f.id === measurement.secondId) : null;
+            if (a) this._drawIndexTag(ctx, a, '1', m);
+            if (b) this._drawIndexTag(ctx, b, '2', m);
+            if (!a || !b) return;
+
+            const dist = computeFurnitureDistance(a, b);
+            const label = dist.overlapping
+                ? 'חפיפה (0 ס"מ)'
+                : (dist.edgeDistance === 0 ? 'צמודים (0 ס"מ)' : formatDistanceLabel(dist.edgeDistance));
+
+            const x1 = offsetX + dist.x1 * scale;
+            const y1 = offsetY + dist.y1 * scale;
+            const x2 = offsetX + dist.x2 * scale;
+            const y2 = offsetY + dist.y2 * scale;
+            this._drawDimensionLine(ctx, x1, y1, x2, y2, label, m);
+            return;
+        }
+
+        if (measurement.type === 'points' && measurement.p1 && measurement.p2) {
+            const dist = computePointDistance(measurement.p1, measurement.p2);
+            const x1 = offsetX + measurement.p1.x * scale;
+            const y1 = offsetY + measurement.p1.y * scale;
+            const x2 = offsetX + measurement.p2.x * scale;
+            const y2 = offsetY + measurement.p2.y * scale;
+
+            // Orthogonal Δx and Δy projection legs when line is diagonal
+            if (Math.abs(x2 - x1) >= 4 && Math.abs(y2 - y1) >= 4) {
+                ctx.save();
+                ctx.strokeStyle = COLOR_RED_SOFT;
+                ctx.lineWidth = 1.1;
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y1);
+                ctx.lineTo(x2, y2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Right-angle corner marker at (x2, y1)
+                const sx = x1 < x2 ? -6 : 6;
+                const sy = y1 < y2 ? 6 : -6;
+                ctx.strokeStyle = COLOR_RED_SOFT;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(x2 + sx, y1);
+                ctx.lineTo(x2 + sx, y1 + sy);
+                ctx.lineTo(x2, y1 + sy);
+                ctx.stroke();
+
+                if (Math.abs(x2 - x1) >= 42) {
+                    const dyOffset = y1 <= y2 ? -11 : 11;
+                    this._drawBadge(
+                        ctx,
+                        (x1 + x2) / 2,
+                        y1 + dyOffset,
+                        `Δx ${ltrIsolate(dist.dx)}`,
+                        '#FFFFFF',
+                        COLOR_RED,
+                        'rgba(184, 50, 39, 0.36)',
+                        9,
+                        'ltr'
+                    );
+                }
+                if (Math.abs(y2 - y1) >= 42) {
+                    const dxOffset = x2 >= x1 ? 26 : -26;
+                    this._drawBadge(
+                        ctx,
+                        x2 + dxOffset,
+                        (y1 + y2) / 2,
+                        `Δy ${ltrIsolate(dist.dy)}`,
+                        '#FFFFFF',
+                        COLOR_RED,
+                        'rgba(184, 50, 39, 0.36)',
+                        9,
+                        'ltr'
+                    );
+                }
+                ctx.restore();
+            }
+
+            this._drawDimensionLine(ctx, x1, y1, x2, y2, formatDistanceLabel(dist.distance), m);
+        }
+    }
+
+    _drawDimensionLine(ctx, x1, y1, x2, y2, label, m) {
+        ctx.save();
+        ctx.strokeStyle = COLOR_RED;
+        ctx.fillStyle = COLOR_RED;
+        ctx.lineWidth = 2;
 
         // Main dimension line
         ctx.beginPath();
@@ -605,7 +1606,7 @@ export class RoomRenderer {
         ctx.lineTo(x2, y2);
         ctx.stroke();
 
-        // Perpendicular end-ticks when line has length
+        // Perpendicular end ticks
         const dx = x2 - x1;
         const dy = y2 - y1;
         const len = Math.hypot(dx, dy);
@@ -620,38 +1621,36 @@ export class RoomRenderer {
             ctx.stroke();
         }
 
-        // Endpoint dots
+        // Endpoint dots with white halo
         for (const [px, py] of [[x1, y1], [x2, y2]]) {
             ctx.beginPath();
-            ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+            ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+            ctx.fillStyle = COLOR_RED;
             ctx.fill();
             ctx.strokeStyle = '#FFFFFF';
             ctx.lineWidth = 1.2;
             ctx.stroke();
-            ctx.strokeStyle = '#C86D51';
-            ctx.lineWidth = 2.2;
         }
 
-        const mx = (x1 + x2) / 2;
-        const my = (y1 + y2) / 2;
-        const badgeY = len < 20 ? my - 18 : my;
-        this._drawBadge(ctx, mx, badgeY, label, '#C86D51', '#FFFFFF', '#A9553B', 11.5);
+        // Main CAD badge offset perpendicularly by 14px so ticks & line stay unobstructed
+        const { bx, by } = this._offsetBadgePerpendicular(x1, y1, x2, y2, 14, m);
+        this._drawBadge(ctx, bx, by, label, COLOR_RED, '#FFFFFF', COLOR_RED_DARK, 11);
         ctx.restore();
     }
 
-    _drawBadge(ctx, cx, cy, text, bgColor, fgColor, borderColor, fontSize = 11) {
+    _drawBadge(ctx, cx, cy, text, bgColor, fgColor, borderColor, fontSize = 11, direction = 'rtl') {
         ctx.save();
-        ctx.direction = 'rtl';
+        ctx.direction = direction;
         ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
         const metrics = ctx.measureText(text);
-        const padX = 7;
+        const padX = 6.5;
         const w = metrics.width + padX * 2;
-        const h = fontSize + 9;
+        const h = fontSize + 7;
         const x = cx - w / 2;
         const y = cy - h / 2;
 
+        drawRoundedRect(ctx, x, y, w, h, CAD_TAG_RADIUS);
         ctx.fillStyle = bgColor;
-        drawRoundedRect(ctx, x, y, w, h, h / 2);
         ctx.fill();
         ctx.strokeStyle = borderColor;
         ctx.lineWidth = 1;
@@ -666,12 +1665,12 @@ export class RoomRenderer {
 
     exportPng(state) {
         const room = state.room;
-        const exportScale = Math.max(2, Math.min(3, 1200 / Math.max(room.width, room.height)));
-        const pad = 52;
+        const exportScale = Math.max(1, Math.min(3, 1200 / Math.max(room.width, room.height)));
+        const pad = 56;
         const roomPxW = Math.round(room.width * exportScale);
         const roomPxH = Math.round(room.height * exportScale);
         const cssWidth = roomPxW + pad * 2;
-        const cssHeight = roomPxH + pad * 2 + 18;
+        const cssHeight = roomPxH + pad * 2 + 24;
         const dpr = 2;
 
         const offscreen = document.createElement('canvas');
@@ -694,7 +1693,8 @@ export class RoomRenderer {
         };
 
         const areaSqm = ((room.width * room.height) / 10000).toFixed(2);
-        const footer = `מסדר החדר · ${room.width}×${room.height} ס"מ (${areaSqm} מ"ר) · ${state.furniture.length} רהיטים`;
+        const countLabel = formatCount(state.furniture.length, 'רהיט', 'רהיטים');
+        const footer = `מסדר החדר · ${ltrIsolate(`${room.width}×${room.height}`)} ס"מ (${ltrIsolate(areaSqm)} מ"ר) · ${countLabel}`;
 
         this._drawScene(offCtx, exportMetrics, state, {
             isExport: true,

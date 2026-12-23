@@ -3,19 +3,23 @@ import assert from 'node:assert/strict';
 import {
     clampFurnitureToRoom,
     computeFurnitureDistance,
+    computePixelSnapThreshold,
     computePlacementPositions,
     computePointDistance,
+    computeResizedItem,
     computeSnappedPosition,
     computeWallDistances,
     findFurnitureAtPoint,
     fitsInRoom,
     formatCm,
+    formatCount,
     formatDistanceLabel,
     getContrastTextColor,
     getEffectiveSize,
     getFurnitureBounds,
     pointInFurniture,
-    rotateFurnitureInRoom
+    rotateFurnitureInRoom,
+    snapRulerPoint
 } from '../js/geometry.js';
 
 describe('geometry helpers', () => {
@@ -209,13 +213,80 @@ describe('geometry helpers', () => {
     });
 
     it('selects contrasting text colors and formats cm labels', () => {
-        assert.equal(getContrastTextColor('#FFFFFF'), '#1E242B');
-        assert.equal(getContrastTextColor('#C9D6DF'), '#1E242B');
-        assert.equal(getContrastTextColor('#1D5B79'), '#FFFFFF');
+        assert.equal(getContrastTextColor('#FFFFFF'), '#11161C');
+        assert.equal(getContrastTextColor('#CFDCE6'), '#11161C');
+        assert.equal(getContrastTextColor('#0F4C81'), '#FFFFFF');
         assert.equal(getContrastTextColor('#000000'), '#FFFFFF');
         assert.equal(formatCm(85), '85 ס"מ');
         assert.equal(formatCm(12.5), '12.5 ס"מ');
         assert.equal(formatDistanceLabel(145), '145 ס"מ (1.45 מ\')');
         assert.equal(formatDistanceLabel(45), '45 ס"מ');
+        assert.equal(formatCount(0, 'רהיט', 'רהיטים'), '0 רהיטים');
+        assert.equal(formatCount(1, 'רהיט', 'רהיטים'), 'רהיט אחד');
+        assert.equal(formatCount(3, 'רהיט', 'רהיטים'), '3 רהיטים');
+    });
+
+    it('snaps to room centerlines and scales snap threshold by zoom', () => {
+        const sofa = { id: 's1', width: 100, height: 60, x: 0, y: 0, rotation: 0 };
+        const centered = computeSnappedPosition(153, 122, sofa, [], room, {
+            snapEnabled: true,
+            gridSnapCm: 5,
+            snapThresholdCm: 7
+        });
+        assert.equal(centered.x, 150);
+        assert.equal(centered.y, 120);
+        assert.ok(centered.guides.some(g => g.axis === 'x' && g.posCm === 200));
+        assert.ok(centered.guides.some(g => g.axis === 'y' && g.posCm === 150));
+
+        assert.equal(computePixelSnapThreshold(2), 4);
+        assert.equal(computePixelSnapThreshold(0.2), 14);
+    });
+
+    it('resizes furniture at 0° and 90° rotations respecting minSize and room bounds', () => {
+        const item = { id: 'r1', width: 100, height: 60, x: 50, y: 50, rotation: 0 };
+        const growSE = computeResizedItem(item, 'se', { x: 200, y: 150 }, room, [], {
+            snapEnabled: true,
+            gridSnapCm: 5
+        });
+        assert.equal(growSE.x, 50);
+        assert.equal(growSE.y, 50);
+        assert.equal(growSE.width, 150);
+        assert.equal(growSE.height, 100);
+
+        // Min size enforced when dragging west handle past east edge
+        const clampedMin = computeResizedItem(item, 'w', { x: 300, y: 50 }, room, [], {
+            snapEnabled: false,
+            minSize: 5
+        });
+        assert.equal(clampedMin.width, 5);
+        assert.equal(clampedMin.x, 145);
+
+        // Rotated 90° item swaps local width/height cleanly when dragging east handle
+        const rotated = { id: 'r2', width: 120, height: 60, x: 40, y: 40, rotation: 90 };
+        // Effective size is 60x120 (x:40..100, y:40..160)
+        const grown = computeResizedItem(rotated, 'e', { x: 140, y: 160 }, room, [], {
+            snapEnabled: false
+        });
+        assert.equal(grown.height, 100); // local height is effective width (140 - 40)
+        assert.equal(grown.width, 120);  // local width is effective height (unchanged)
+    });
+
+    it('snaps free ruler points to furniture corners and Shift orthogonal lock', () => {
+        const bed = { id: 'b1', width: 160, height: 200, x: 40, y: 40, rotation: 0 };
+        const snappedCorner = snapRulerPoint({ x: 203, y: 242 }, room, [bed], {
+            snapEnabled: true,
+            gridSnapCm: 5,
+            snapThresholdCm: 7
+        });
+        assert.equal(snappedCorner.x, 200);
+        assert.equal(snappedCorner.y, 240);
+        assert.equal(snappedCorner.snapped, true);
+
+        const ortho = snapRulerPoint({ x: 150, y: 42 }, room, [], {
+            snapEnabled: false,
+            anchorPt: { x: 50, y: 30 },
+            lockOrtho: true
+        });
+        assert.equal(ortho.y, 30);
     });
 });
