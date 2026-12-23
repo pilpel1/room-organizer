@@ -5,11 +5,13 @@ import {
     DEFAULT_ROOM_NAME,
     DEFAULT_SETTINGS,
     FURNITURE_LIMITS,
+    HOUSE_ELEMENT_LIMITS,
     MAX_HISTORY,
     ROOM_LIMITS,
     SCHEMA_VERSION
 } from './constants.js';
 import {
+    clamp,
     clampFurnitureToRoom,
     clampGroupDelta,
     findNextRoomPosition,
@@ -74,6 +76,28 @@ export function createGroupItem(props = {}, index = 1) {
     };
 }
 
+export function createHouseElement(props = {}) {
+    const kind = props.kind === 'opening' ? 'opening' : 'wall';
+    const defaultThick = kind === 'opening'
+        ? HOUSE_ELEMENT_LIMITS.defaultOpeningThickness
+        : HOUSE_ELEMENT_LIMITS.defaultWallThickness;
+    const rawThick = Number(props.thickness);
+    const thickness = round1(clamp(
+        Number.isFinite(rawThick) ? rawThick : defaultThick,
+        HOUSE_ELEMENT_LIMITS.minThickness,
+        HOUSE_ELEMENT_LIMITS.maxThickness
+    ));
+    return {
+        id: typeof props.id === 'string' && props.id.trim() ? props.id.trim() : generateId(kind === 'opening' ? 'opn' : 'wall'),
+        kind,
+        x1: round1(Number.isFinite(Number(props.x1)) ? Number(props.x1) : 0),
+        y1: round1(Number.isFinite(Number(props.y1)) ? Number(props.y1) : 0),
+        x2: round1(Number.isFinite(Number(props.x2)) ? Number(props.x2) : 0),
+        y2: round1(Number.isFinite(Number(props.y2)) ? Number(props.y2) : 0),
+        thickness
+    };
+}
+
 export function createRoomEntry(props = {}, index = 1) {
     const rawW = Number(props.room?.width ?? props.width);
     const rawH = Number(props.room?.height ?? props.height);
@@ -82,6 +106,7 @@ export function createRoomEntry(props = {}, index = 1) {
     const room = validRoom ? { width: round1(rawW), height: round1(rawH) } : { ...DEFAULT_ROOM };
     const name = (typeof props.name === 'string' ? props.name.trim() : '') ||
         (index === 1 ? DEFAULT_ROOM_NAME : `חדר ${index}`);
+    const kind = props.kind === 'hallway' ? 'hallway' : 'room';
     const houseX = round1(Number.isFinite(Number(props.houseX)) ? Number(props.houseX) : 0);
     const houseY = round1(Number.isFinite(Number(props.houseY)) ? Number(props.houseY) : 0);
 
@@ -111,6 +136,7 @@ export function createRoomEntry(props = {}, index = 1) {
     return {
         id: typeof props.id === 'string' && props.id.trim() ? props.id.trim() : generateId('room'),
         name,
+        kind,
         room,
         houseX,
         houseY,
@@ -133,10 +159,15 @@ function cloneGroup(group) {
     return { ...group };
 }
 
+function cloneHouseElement(el) {
+    return { ...el };
+}
+
 function cloneRoom(entry) {
     return {
         id: entry.id,
         name: entry.name,
+        kind: entry.kind === 'hallway' ? 'hallway' : 'room',
         room: { width: entry.room.width, height: entry.room.height },
         houseX: entry.houseX,
         houseY: entry.houseY,
@@ -155,6 +186,7 @@ function cloneSnapshot(state, label = '') {
         label,
         activeRoomId: activeRoom.id,
         rooms,
+        houseElements: (state.houseElements || []).map(cloneHouseElement),
         room: activeRoom.room,
         furniture: activeRoom.furniture,
         groups: activeRoom.groups,
@@ -197,6 +229,7 @@ export class RoomStore {
         const defaultRoom = createRoomEntry({ name: DEFAULT_ROOM_NAME, room: { ...DEFAULT_ROOM } }, 1);
         const state = {
             rooms: [defaultRoom],
+            houseElements: [],
             activeRoomId: defaultRoom.id,
             selectedIds: [],
             selectedGroupId: null,
@@ -281,6 +314,10 @@ export class RoomStore {
             this.state.activeRoomId = roomEntry.id;
             this._colorSeed = roomEntry.furniture.length;
         }
+
+        this.state.houseElements = Array.isArray(data.houseElements)
+            ? data.houseElements.map(createHouseElement)
+            : [];
 
         if (data.settings && typeof data.settings === 'object') {
             this.state.settings = { ...DEFAULT_SETTINGS, ...data.settings };
@@ -375,7 +412,10 @@ export class RoomStore {
             activeRoomId: snapshot.activeRoomId || this.state.activeRoomId,
             rooms: Array.isArray(snapshot.rooms)
                 ? snapshot.rooms.map(cloneRoom)
-                : this.state.rooms.map(cloneRoom)
+                : this.state.rooms.map(cloneRoom),
+            houseElements: Array.isArray(snapshot.houseElements)
+                ? snapshot.houseElements.map(cloneHouseElement)
+                : (this.state.houseElements || []).map(cloneHouseElement)
         } : this.captureSnapshot(label);
 
         this.undoStack.push(entry);
@@ -413,6 +453,9 @@ export class RoomStore {
             this.state.referenceFurniture = snapshot.referenceFurniture.map(cloneItem);
             this.state.backgroundImage = snapshot.backgroundImage || null;
             this.state.backgroundImageDataUrl = snapshot.backgroundImageDataUrl || null;
+        }
+        if (Array.isArray(snapshot.houseElements)) {
+            this.state.houseElements = snapshot.houseElements.map(cloneHouseElement);
         }
         this._sanitizeSelection();
     }
@@ -460,7 +503,7 @@ export class RoomStore {
         return { ok: true, room: target };
     }
 
-    addRoom({ name, width = DEFAULT_ROOM.width, height = DEFAULT_ROOM.height, houseX, houseY, switchTo = true } = {}) {
+    addRoom({ name, width = DEFAULT_ROOM.width, height = DEFAULT_ROOM.height, houseX, houseY, kind = 'room', switchTo = true } = {}) {
         const wCheck = validateDimension(width, ROOM_LIMITS, 'רוחב החדר');
         if (!wCheck.ok) return wCheck;
         const hCheck = validateDimension(height, ROOM_LIMITS, 'אורך החדר');
@@ -470,15 +513,18 @@ export class RoomStore {
             ? { x: round1(Number(houseX)), y: round1(Number(houseY)) }
             : findNextRoomPosition({ width: wCheck.value, height: hCheck.value }, this.state.rooms);
 
-        const roomName = (typeof name === 'string' ? name.trim() : '') || `חדר ${this.state.rooms.length + 1}`;
+        const safeKind = kind === 'hallway' ? 'hallway' : 'room';
+        const roomName = (typeof name === 'string' ? name.trim() : '') ||
+            (safeKind === 'hallway' ? 'מסדרון' : `חדר ${this.state.rooms.length + 1}`);
         const entry = createRoomEntry({
             name: roomName,
+            kind: safeKind,
             room: { width: wCheck.value, height: hCheck.value },
             houseX: nextPos.x,
             houseY: nextPos.y
         }, this.state.rooms.length + 1);
 
-        this.pushHistory(null, `הוספת חדר "${entry.name}"`);
+        this.pushHistory(null, `הוספת "${entry.name}"`);
         this.state.rooms.push(entry);
         if (switchTo) {
             this.state.activeRoomId = entry.id;
@@ -491,14 +537,22 @@ export class RoomStore {
     }
 
     renameRoom(id, name) {
+        return this.updateRoomMeta(id, { name });
+    }
+
+    updateRoomMeta(id, { name, kind } = {}) {
         const idx = this.state.rooms.findIndex(r => r.id === id);
         if (idx === -1) return { ok: false, error: 'החדר לא נמצא' };
-        const clean = String(name || '').trim();
-        if (!clean) return { ok: false, error: 'שם החדר לא יכול להיות ריק' };
-        if (this.state.rooms[idx].name === clean) return { ok: true, room: this.state.rooms[idx] };
+        const current = this.state.rooms[idx];
+        const nextName = name !== undefined ? String(name || '').trim() : current.name;
+        if (!nextName) return { ok: false, error: 'שם החדר לא יכול להיות ריק' };
+        const nextKind = kind !== undefined ? (kind === 'hallway' ? 'hallway' : 'room') : current.kind;
+        if (current.name === nextName && current.kind === nextKind) {
+            return { ok: true, room: current };
+        }
 
-        this.pushHistory(null, `שינוי שם חדר "${this.state.rooms[idx].name}"`);
-        this.state.rooms[idx] = { ...this.state.rooms[idx], name: clean };
+        this.pushHistory(null, `עדכון פרטי "${current.name}"`);
+        this.state.rooms[idx] = { ...current, name: nextName, kind: nextKind };
         this._emit('room-meta');
         return { ok: true, room: this.state.rooms[idx] };
     }
@@ -526,6 +580,7 @@ export class RoomStore {
 
         const copy = createRoomEntry({
             name: `${source.name} (עותק)`,
+            kind: source.kind,
             room: { ...source.room },
             houseX: pos.x,
             houseY: pos.y,
@@ -588,6 +643,186 @@ export class RoomStore {
             return { ok: true, moved: true };
         }
         return { ok: true, moved: false };
+    }
+
+    resizeRoomTransient(id, {
+        houseX,
+        houseY,
+        width,
+        height,
+        furnitureShiftX = 0,
+        furnitureShiftY = 0,
+        baseFurniture = null,
+        baseReferenceFurniture = null
+    }) {
+        const idx = this.state.rooms.findIndex(r => r.id === id);
+        if (idx === -1) return;
+        const current = this.state.rooms[idx];
+        const nextRoom = {
+            width: round1(clamp(width, ROOM_LIMITS.min, ROOM_LIMITS.max)),
+            height: round1(clamp(height, ROOM_LIMITS.min, ROOM_LIMITS.max))
+        };
+        const shiftX = round1(Number(furnitureShiftX) || 0);
+        const shiftY = round1(Number(furnitureShiftY) || 0);
+        const srcFurniture = Array.isArray(baseFurniture) ? baseFurniture : current.furniture;
+        const srcRef = Array.isArray(baseReferenceFurniture) ? baseReferenceFurniture : current.referenceFurniture;
+
+        const shiftedFurniture = srcFurniture.map((f) => {
+            const moved = { ...cloneItem(f), x: round1(f.x + shiftX), y: round1(f.y + shiftY) };
+            const clamped = clampFurnitureToRoom(moved, nextRoom);
+            return { ...moved, ...clamped };
+        });
+        const shiftedRef = srcRef.map((f) => ({
+            ...cloneItem(f),
+            x: round1(f.x + shiftX),
+            y: round1(f.y + shiftY)
+        }));
+
+        this.state.rooms[idx] = {
+            ...current,
+            houseX: round1(houseX),
+            houseY: round1(houseY),
+            room: nextRoom,
+            furniture: shiftedFurniture,
+            referenceFurniture: shiftedRef
+        };
+        this._emit('house-drag');
+    }
+
+    commitRoomTransform(id, beforeSnapshot, label = 'שינוי מידות חדר') {
+        if (!beforeSnapshot || !Array.isArray(beforeSnapshot.rooms)) return { ok: false };
+        const before = beforeSnapshot.rooms.find(r => r.id === id);
+        const after = this.getRoomById(id);
+        if (!before || !after) return { ok: false };
+        const changed = before.houseX !== after.houseX ||
+            before.houseY !== after.houseY ||
+            before.room.width !== after.room.width ||
+            before.room.height !== after.room.height;
+        if (changed) {
+            this.pushHistory(beforeSnapshot, `${label} "${after.name}"`);
+            this._emit('commit');
+            return { ok: true, changed: true };
+        }
+        return { ok: true, changed: false };
+    }
+
+    rotateRoom(id, deltaDeg = 90) {
+        const idx = this.state.rooms.findIndex(r => r.id === id);
+        if (idx === -1) return { ok: false, error: 'החדר לא נמצא' };
+        const current = this.state.rooms[idx];
+        const steps = (normalizeRotation(deltaDeg) / 90) % 4;
+        if (steps === 0) return { ok: true, room: current };
+
+        const oldW = current.room.width;
+        const oldH = current.room.height;
+        const swapped = steps === 1 || steps === 3;
+        const newW = swapped ? oldH : oldW;
+        const newH = swapped ? oldW : oldH;
+        const nextRoom = { width: newW, height: newH };
+        const cx = current.houseX + oldW / 2;
+        const cy = current.houseY + oldH / 2;
+        const nextHouseX = round1(cx - newW / 2);
+        const nextHouseY = round1(cy - newH / 2);
+
+        const transformItem = (item) => {
+            const effOld = getEffectiveSize(item);
+            let vx = (item.x + effOld.width / 2) - oldW / 2;
+            let vy = (item.y + effOld.height / 2) - oldH / 2;
+            for (let s = 0; s < steps; s++) {
+                const nx = -vy;
+                const ny = vx;
+                vx = nx;
+                vy = ny;
+            }
+            const nextRot = normalizeRotation((item.rotation || 0) + steps * 90);
+            const effNew = getEffectiveSize({ width: item.width, height: item.height, rotation: nextRot });
+            const moved = {
+                ...cloneItem(item),
+                rotation: nextRot,
+                x: round1(newW / 2 + vx - effNew.width / 2),
+                y: round1(newH / 2 + vy - effNew.height / 2)
+            };
+            const clamped = clampFurnitureToRoom(moved, nextRoom);
+            return { ...moved, ...clamped };
+        };
+
+        this.pushHistory(null, `סיבוב "${current.name}"`);
+        this.state.rooms[idx] = {
+            ...current,
+            houseX: nextHouseX,
+            houseY: nextHouseY,
+            room: nextRoom,
+            furniture: current.furniture.map(transformItem),
+            referenceFurniture: current.referenceFurniture.map(transformItem)
+        };
+        this._emit('room-meta');
+        return { ok: true, room: this.state.rooms[idx] };
+    }
+
+    // --- Freeform House Elements (Walls & Open Passages) ---
+
+    getHouseElementById(id) {
+        return (this.state.houseElements || []).find(el => el.id === id) || null;
+    }
+
+    addHouseElement({ kind = 'wall', x1, y1, x2, y2, thickness } = {}) {
+        const nx1 = Number(x1);
+        const ny1 = Number(y1);
+        const nx2 = Number(x2);
+        const ny2 = Number(y2);
+        if (!Number.isFinite(nx1) || !Number.isFinite(ny1) || !Number.isFinite(nx2) || !Number.isFinite(ny2)) {
+            return { ok: false, error: 'קואורדינטות לא תקינות' };
+        }
+        const len = Math.hypot(nx2 - nx1, ny2 - ny1);
+        if (len < HOUSE_ELEMENT_LIMITS.minLength) {
+            return { ok: false, error: `האורך המינימלי הוא ${ltrIsolate(HOUSE_ELEMENT_LIMITS.minLength)} ס"מ` };
+        }
+        const el = createHouseElement({ kind, x1: nx1, y1: ny1, x2: nx2, y2: ny2, thickness });
+        this.pushHistory(null, el.kind === 'opening' ? 'הוספת מעבר פתוח' : 'הוספת קיר חופשי');
+        if (!Array.isArray(this.state.houseElements)) this.state.houseElements = [];
+        this.state.houseElements.push(el);
+        this._emit('house-element');
+        return { ok: true, element: el };
+    }
+
+    updateHouseElementTransient(id, { x1, y1, x2, y2 }) {
+        const list = this.state.houseElements || [];
+        const idx = list.findIndex(el => el.id === id);
+        if (idx === -1) return;
+        const curr = list[idx];
+        const nx1 = x1 !== undefined ? round1(Number(x1)) : curr.x1;
+        const ny1 = y1 !== undefined ? round1(Number(y1)) : curr.y1;
+        const nx2 = x2 !== undefined ? round1(Number(x2)) : curr.x2;
+        const ny2 = y2 !== undefined ? round1(Number(y2)) : curr.y2;
+        if (Math.hypot(nx2 - nx1, ny2 - ny1) < HOUSE_ELEMENT_LIMITS.minLength) return;
+        list[idx] = { ...curr, x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
+        this._emit('house-drag');
+    }
+
+    commitHouseElementTransform(id, beforeSnapshot, label = 'עריכת קיר/מעבר') {
+        if (!beforeSnapshot || !Array.isArray(beforeSnapshot.houseElements)) return { ok: false };
+        const before = beforeSnapshot.houseElements.find(el => el.id === id);
+        const after = this.getHouseElementById(id);
+        if (!before || !after) return { ok: false };
+        const changed = before.x1 !== after.x1 || before.y1 !== after.y1 ||
+            before.x2 !== after.x2 || before.y2 !== after.y2;
+        if (changed) {
+            this.pushHistory(beforeSnapshot, label);
+            this._emit('commit');
+            return { ok: true, changed: true };
+        }
+        return { ok: true, changed: false };
+    }
+
+    deleteHouseElement(id) {
+        const list = this.state.houseElements || [];
+        const idx = list.findIndex(el => el.id === id);
+        if (idx === -1) return { ok: false };
+        const target = list[idx];
+        this.pushHistory(null, target.kind === 'opening' ? 'מחיקת מעבר פתוח' : 'מחיקת קיר חופשי');
+        list.splice(idx, 1);
+        this._emit('house-element');
+        return { ok: true, element: target };
     }
 
     // --- Selection & Groups Lookup ---
@@ -1021,7 +1256,7 @@ export class RoomStore {
         this._emit('drag');
     }
 
-    resizeFurnitureTransient(id, { x, y, width, height }) {
+    resizeFurnitureTransient(id, { x, y, width, height, cutout }) {
         const index = this.state.furniture.findIndex(f => f.id === id);
         if (index === -1) return;
         const current = this.state.furniture[index];
@@ -1031,7 +1266,8 @@ export class RoomStore {
         const nextH = round1(Math.max(FURNITURE_LIMITS.min, Math.min(FURNITURE_LIMITS.max, height)));
         if (!fitsInRoom(nextW, nextH, current.rotation, this.state.room)) return;
 
-        const nextCutout = normalizeCutout(current.cutout, nextW, nextH);
+        const rawCutout = cutout !== undefined ? cutout : current.cutout;
+        const nextCutout = normalizeCutout(rawCutout, nextW, nextH);
         const clamped = clampFurnitureToRoom({ ...current, x, y, width: nextW, height: nextH }, this.state.room);
         this.state.furniture[index] = {
             ...current,
@@ -1578,6 +1814,7 @@ export class RoomStore {
             rooms: this.state.rooms.map((r) => ({
                 id: r.id,
                 name: r.name,
+                kind: r.kind === 'hallway' ? 'hallway' : 'room',
                 room: { width: r.room.width, height: r.room.height },
                 houseX: r.houseX,
                 houseY: r.houseY,
@@ -1586,6 +1823,7 @@ export class RoomStore {
                 referenceFurniture: r.referenceFurniture.map(cloneItem),
                 backgroundImageDataUrl: r.backgroundImageDataUrl || null
             })),
+            houseElements: (this.state.houseElements || []).map(cloneHouseElement),
             settings: { ...this.state.settings }
         };
     }

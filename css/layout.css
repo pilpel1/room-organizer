@@ -328,13 +328,18 @@ body.preset-dragging * {
         width: min(320px, 90vw);
         z-index: 120;
         transform: translateX(100%);
-        transition: transform var(--transition-med);
-        box-shadow: var(--shadow-lg);
+        visibility: hidden;
+        pointer-events: none;
+        box-shadow: none;
+        transition: transform var(--transition-med), visibility var(--transition-med);
         border-left: 1px solid var(--border);
     }
 
     .sidebar.mobile-open {
         transform: translateX(0);
+        visibility: visible;
+        pointer-events: auto;
+        box-shadow: var(--shadow-lg);
     }
 
     .canvas-stage {

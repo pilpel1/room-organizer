@@ -47,6 +47,8 @@
     --fixed-surface-hover: #EFEAE1;
     --fixed-ink: #5A4634;
     --fixed-border: rgba(90, 70, 52, 0.22);
+    --hallway-surface: #FAF8F4;
+    --hallway-border: rgba(90, 70, 52, 0.28);
 
     /* Layer group containers */
     --group-surface: #F6F8FA;
